@@ -34,7 +34,7 @@ void protect_stripes(vector<string> &rows, int k);
 bool recover_stripes(vector<string> &rows, int k);
 
 struct Site {
-    enum Kind { Group, Quote, Gap } kind;
+    enum Kind { Group, Quote, Gap, Rename, Mirror, Update, Schedule, Commute } kind;
     uint32_t begin, end;
     Byte bit, cost;
 };
@@ -59,12 +59,14 @@ struct Options {
     size_t packets = SIZE_MAX;
     bool repair_sync = false;
     int parity_stripes = 1;
+    size_t max_lines = SIZE_MAX;
 };
 struct Report {
     string mode;
     int width = 0, symbols = 0, parity = 0;
     size_t edits = 0;
     Words target;
+    size_t changed_lines = 0;
 };
 struct Capacity {
     int voyager, rs, bch;

@@ -1,3 +1,4 @@
+#include "flow.hpp"
 #include "mark.hpp"
 #include <fstream>
 #include <memory>
@@ -26,6 +27,7 @@ constexpr auto count = ts_node_child_count;
 struct Scanner {
     View src, ext, style;
     bool c_like;
+    bool read_padding;
     vector<Site> sites;
     View text(Node n) const { return src.substr(start(n), finish(n) - start(n)); }
     void wrap(Node n, bool comparison, bool returning) {
@@ -40,8 +42,18 @@ struct Scanner {
             if (count(n) != 3)
                 return;
             bare = child(n, 1);
-            if (start(bare) != start(n) + 1 || finish(bare) + 1 != finish(n))
-                return;
+            if (start(bare) != start(n) + 1 || finish(bare) + 1 != finish(n)) {
+                // A formatter may have split a wrapped expression right
+                // after '('. This is an observation, never a writable site:
+                // removing a group can change e.g. JavaScript return ASI.
+                if (!read_padding || ext == ".py")
+                    return;
+                auto gap = [&](unsigned a, unsigned b) {
+                    return a <= b && src.substr(a, b - a).find_first_not_of(" \t\r\n") == View::npos;
+                };
+                if (!gap(start(n) + 1, start(bare)) || !gap(finish(bare), finish(n) - 1))
+                    return;
+            }
         }
         View k = type(bare);
         bool compound = in(k, {"binary_expression", "binary_operator", "comparison_operator",
@@ -123,7 +135,8 @@ struct Scanner {
         }
     }
 };
-string apply_edits(const File &file, const Bytes &target) {
+} // namespace
+string plain_edit(const File &file, const Bytes &target) {
     using Edit = std::tuple<uint32_t, uint32_t, string>;
     vector<Edit> edits;
     for (size_t i = 0; i < target.size(); ++i) {
@@ -152,15 +165,12 @@ string apply_edits(const File &file, const Bytes &target) {
     }
     return out.append(file.text, pos);
 }
-} // namespace
-vector<Site> scan(View text, View ext, View style) {
-    if (!in(style, {"syntax", "dense", "subtle", "stable"}))
-        throw std::invalid_argument("unknown style");
+Tree parse_tree(View text, View ext) {
     bool c_like = in(ext, {".c", ".cpp"});
     if (c_like)
         for (auto token : {"__builtin_COLUMN", "source_location", "decltype", "__COLUMN__"})
             if (text.find(token) != View::npos)
-                return {};
+                return Tree(nullptr, ts_tree_delete);
     if (text.size() > UINT32_MAX)
         throw std::runtime_error("source exceeds parser limit");
     auto lang = ext == ".c"     ? tree_sitter_c()
@@ -175,11 +185,25 @@ vector<Site> scan(View text, View ext, View style) {
         ts_parser_parse_string(parser.get(), nullptr, text.data(), text.size()), ts_tree_delete);
     if (!tree)
         throw std::runtime_error("parser failed");
-    auto root = ts_tree_root_node(tree.get());
-    if (ts_node_has_error(root))
+    if (ts_node_has_error(ts_tree_root_node(tree.get())))
+        tree.reset();
+    return tree;
+}
+vector<Site> scan(View text, View ext, View style) {
+    if (style == "semantic")
+        return flow_sites(text, ext, Profile::SemanticOnly);
+    if (style == "flow")
+        return flow_sites(text, ext);
+    return plain_sites(text, ext, style, false);
+}
+vector<Site> plain_sites(View text, View ext, View style, bool read_padding) {
+    if (!in(style, {"syntax", "dense", "subtle", "stable"}))
+        throw std::invalid_argument("unknown style");
+    auto tree = parse_tree(text, ext);
+    if (!tree)
         return {};
-    Scanner s{text, ext, style, c_like, {}};
-    s.walk(root);
+    Scanner s{text, ext, style, in(ext, {".c", ".cpp"}), read_padding, {}};
+    s.walk(ts_tree_root_node(tree.get()));
     return std::move(s.sites);
 }
 Words read_bits(const Cover &files) {
@@ -193,6 +217,11 @@ Words read_bits(const Cover &files) {
 }
 void rewrite(Cover &files, const Words &target, View style) {
     auto old = read_bits(files);
+    auto apply_edits = [style](const File &file, const Bytes &bits) {
+        if (style == "flow" || style == "semantic")
+            return flow_edit(file, bits, style == "flow" ? Profile::Mixed : Profile::SemanticOnly);
+        return plain_edit(file, bits);
+    };
     for (size_t i = 0; i < files.size(); i++) {
         File &f = files[i];
         if (old[i] == target.at(i))

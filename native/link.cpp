@@ -1,4 +1,4 @@
-#include "mark.hpp"
+#include "flow.hpp"
 #include <bitset>
 #include <map>
 #include <numeric>
@@ -58,13 +58,25 @@ Codeword evaluate(const Bytes &data) {
 struct Layout {
     static Byte point(View seed, size_t j) { return Byte(Byte(seed[0]) + (Byte(seed[1]) | 1) * j); }
     vector<Bytes> xs;
-    vector<string> keys;
+    vector<string> keys, addresses;
     int distinct = 0;
     int survive = 0;
-    Layout(const Cover &cover, View key, int width, bool voyager, size_t limit = SIZE_MAX) {
+    Layout(const Cover &cover, const Options &opt, View key, int width, bool voyager,
+           size_t limit = SIZE_MAX) {
+        // Flow extends the stable carrier alphabet. Keep its field coordinates
+        // to avoid losing old points to different cross-file collisions. Only
+        // addressing is shared; masks, interleavers and MACs remain separated.
+        string address_key(key);
+        if (opt.style == "flow") {
+            Options base = opt;
+            base.style = "stable";
+            address_key = derive(base, voyager ? "voyager" : "rs");
+        }
         std::array<int, 256> counts{};
         for (auto &f : cover) {
-            auto &seed = keys.emplace_back(mac(key, "file/" + std::to_string(width) + "/" + f.name));
+            auto name = "file/" + std::to_string(width) + "/" + f.name;
+            auto &mask = keys.emplace_back(mac(key, name));
+            auto &seed = addresses.emplace_back(opt.style == "flow" ? mac(address_key, name) : mask);
             auto &x = xs.emplace_back();
             size_t length = f.sites.size();
             for (size_t i = 0; i + (voyager ? 16 : 8) <= length && x.size() < 256; i += width) {
@@ -305,7 +317,7 @@ Result receive_flight(const Words &bits, View key, const Layout &layout, bool re
                     continue;
                 Votes candidate = rest;
                 for (size_t j = 0; j < data.size(); j++)
-                    candidate.bucket[Layout::point(seed, j)].push_back(data[j]);
+                    candidate.bucket[Layout::point(layout.addresses[file], j)].push_back(data[j]);
                 if (auto hit = candidate.decode(key))
                     return hit;
             }
@@ -405,12 +417,12 @@ Result receive_sparse(const Words &bits, View key, const Layout &layout, int wid
         }
     return votes.decode(key);
 }
-Report sparse(const Cover &cover, View key, View payload, size_t limit) {
+Report sparse(const Cover &cover, const Options &opt, View key, View payload, size_t limit) {
     auto data = frame(key, payload);
     auto word = evaluate(data);
     int width = 0;
     for (int w : widths) {
-        Layout layout(cover, key, w, false, limit);
+        Layout layout(cover, opt, key, w, false, limit);
         if (layout.capacity() < int(payload.size()))
             continue;
         if (!width)
@@ -422,7 +434,7 @@ Report sparse(const Cover &cover, View key, View payload, size_t limit) {
     }
     if (!width)
         throw NoSpace("not enough independent RS points");
-    Layout layout(cover, key, width, false, limit);
+    Layout layout(cover, opt, key, width, false, limit);
     Report plan{"rs", width, layout.distinct, layout.distinct - int(data.size()), 0, read_bits(cover)};
     std::array<uint64_t, 256> totals{};
     vector<std::array<uint64_t, 256>> masks;
@@ -760,18 +772,18 @@ Report binary(const Cover &cover, View key, View payload, int n) {
 } // namespace
 namespace {
 Capacity capacity_one(const Cover &cover, const Options &opt) {
-    Capacity cap{Layout(cover, derive(opt, "voyager"), 16, true).capacity(), 0,
+    Capacity cap{Layout(cover, opt, derive(opt, "voyager"), 16, true).capacity(), 0,
                  bch_capacity(bch_length(cover))};
     auto key = derive(opt, "rs");
     for (int w : widths)
-        cap.rs = std::max(cap.rs, Layout(cover, key, w, false, opt.packets).capacity());
+        cap.rs = std::max(cap.rs, Layout(cover, opt, key, w, false, opt.packets).capacity());
     return cap;
 }
 Result extract_one(const Cover &cover, const Options &opt) {
     auto bits = read_bits(cover);
     auto key = derive(opt, "voyager");
     if (opt.mode == "auto" || opt.mode == "voyager")
-        if (auto result = receive_flight(bits, key, Layout(cover, key, 16, true), opt.repair_sync))
+        if (auto result = receive_flight(bits, key, Layout(cover, opt, key, 16, true), opt.repair_sync))
             return result;
     if (opt.mode == "auto" || opt.mode == "bch")
         if (auto result = receive_binary(bits, derive(opt, "bch"), bch_length(cover)))
@@ -779,7 +791,7 @@ Result extract_one(const Cover &cover, const Options &opt) {
     if (opt.mode == "auto" || opt.mode == "rs") {
         key = derive(opt, "rs");
         for (int w : widths)
-            if (auto result = receive_sparse(bits, key, Layout(cover, key, w, false, opt.packets), w))
+            if (auto result = receive_sparse(bits, key, Layout(cover, opt, key, w, false, opt.packets), w))
                 return result;
     }
     if (opt.repair_sync && (opt.mode == "auto" || opt.mode == "bch"))
@@ -794,7 +806,7 @@ Report plan_one(const Cover &cover, const Options &opt, View payload) {
         throw NoSpace("payload must be 1..243 bytes");
     string mode = opt.mode;
     auto key = derive(opt, "voyager");
-    Layout layout(cover, key, 16, true);
+    Layout layout(cover, opt, key, 16, true);
     int n = bch_length(cover);
     Report plan;
     if ((mode == "auto" || mode == "voyager") && layout.capacity() >= int(payload.size()))
@@ -802,7 +814,7 @@ Report plan_one(const Cover &cover, const Options &opt, View payload) {
     else if ((mode == "auto" || mode == "bch") && bch_capacity(n) >= int(payload.size()))
         plan = binary(cover, derive(opt, "bch"), payload, n);
     else if (mode == "auto" || mode == "rs")
-        plan = sparse(cover, derive(opt, "rs"), payload, opt.packets);
+        plan = sparse(cover, opt, derive(opt, "rs"), payload, opt.packets);
     else
         throw NoSpace("insufficient carriers for this mode");
     return plan;
@@ -812,15 +824,16 @@ Report plan_one(const Cover &cover, const Options &opt, View payload) {
 // serialized. The last P stripes protect the others column-wise.
 constexpr int header = 10;
 void validate(const Options &opt) {
-    if (opt.repair_sync && opt.mode == "rs")
-        throw std::invalid_argument("--repair-sync requires --mode auto, voyager or bch");
+    if (opt.repair_sync && opt.mode == "rs" && opt.style != "flow")
+        throw std::invalid_argument("--repair-sync in rs mode requires --style flow");
     if (opt.packets != SIZE_MAX && (opt.mode != "rs" || !opt.packets))
         throw std::invalid_argument("--packets requires --mode rs and a positive limit");
     if (opt.stripes < 1 || opt.stripes > 64)
         throw std::invalid_argument("stripes must be 1..64");
     if (opt.parity_stripes < 1 || opt.parity_stripes > std::max(1, opt.stripes - 1))
         throw std::invalid_argument("invalid parity stripe count");
-    if (opt.style != "syntax" && opt.style != "subtle" && opt.style != "dense" && opt.style != "stable")
+    if (opt.style != "syntax" && opt.style != "subtle" && opt.style != "dense" && opt.style != "stable" &&
+        opt.style != "flow" && opt.style != "semantic")
         throw std::invalid_argument("unknown style");
 }
 Options subkey(const Options &opt, int i) {
@@ -883,7 +896,7 @@ Capacity capacity(const Cover &cover, const Options &opt) {
         *v = std::max(0, *v - header) * (opt.stripes - opt.parity_stripes);
     return out;
 }
-Result extract(const Cover &cover, const Options &opt) {
+static Result extract_channel(const Cover &cover, const Options &opt) {
     validate(opt);
     if (opt.stripes == 1)
         return extract_one(cover, opt);
@@ -921,6 +934,29 @@ Result extract(const Cover &cover, const Options &opt) {
         return {};
     return msg;
 }
+Result extract(const Cover &cover, const Options &opt) {
+    auto hit = extract_channel(cover, opt);
+    if (!hit && opt.style == "flow" && opt.repair_sync)
+        if (auto reflow = reflow_observation(cover))
+            return extract_channel(*reflow, opt);
+    return hit;
+}
+// All writable channels preserve line breaks. A single alpha-conversion may
+// change dozens of uses, so a bit budget alone does not bound visible edits.
+static size_t changed_lines(View a, View b) {
+    if (a == b)
+        return 0;
+    auto next = [](View &v) {
+        size_t n = v.find('\n');
+        auto line = v.substr(0, n == View::npos ? v.size() : n + 1);
+        v.remove_prefix(line.size());
+        return line;
+    };
+    size_t changed = 0;
+    while (!a.empty() || !b.empty())
+        changed += next(a) != next(b);
+    return changed;
+}
 Report embed(Cover &cover, const Options &opt, View payload) {
     validate(opt);
     Report plan = opt.stripes == 1 ? plan_one(cover, opt, payload) : striped(cover, opt, payload);
@@ -931,6 +967,10 @@ Report embed(Cover &cover, const Options &opt, View payload) {
         throw NoSpace("edit budget exceeded");
     auto work = cover;
     rewrite(work, plan.target, opt.style);
+    for (size_t i = 0; i < work.size(); ++i)
+        plan.changed_lines += changed_lines(cover[i].text, work[i].text);
+    if (plan.changed_lines > opt.max_lines)
+        throw NoSpace("changed line budget exceeded");
     if (extract(work, opt) != payload)
         throw std::logic_error("independent readback failed");
     cover.swap(work);

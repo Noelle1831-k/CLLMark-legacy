@@ -75,5 +75,88 @@ for p in 2 3; do
     refuse 1 extract "bundle$p" --key key --mode bch --stripes 6
 done
 
+# Count physical line numbers, not flipped bits or individual substitutions.
+mkdir flow-src
+for i in {1..45}; do
+    cat <<SRC
+int f$i(void) {
+    int cnt = 1;
+    int idx = 2;
+    int tmp = cnt + idx;
+    cnt++;
+    if (cnt < idx) ++idx;
+    return tmp + cnt + idx;
+}
+SRC
+done > flow-src/sample.c
+flow_args=(--key key --style flow)
+cap=$("$bin" capacity flow-src "${flow_args[@]}")
+printf '%s\n' "$cap"
+for field in rename mirror update schedule commute; do
+    [[ $cap =~ (^|[[:space:]])$field=[1-9][0-9]*([[:space:]]|$) ]]
+done
+flow_embed=(embed flow-src "${flow_args[@]}" --payload msg)
+refuse 3 "${flow_embed[@]}" --out no-lines --max-lines 0
+[[ ! -e no-lines ]]
+report=$("$bin" "${flow_embed[@]}" --out flow-out --max-lines 360)
+printf '%s\n' "$report"
+[[ $report =~ (^|[[:space:]])changed_lines=([0-9]+)([[:space:]]|$) ]]
+reported=${BASH_REMATCH[2]}
+# Compare by line index even when declarations move. A diff hunk may instead
+# align identical lines from adjacent functions and undercount these changes.
+changed_lines() {
+    awk 'NR==FNR {before[FNR]=$0; n=FNR; next}
+              before[FNR]!=$0 {changed++}
+              END {if (FNR!=n || !changed) exit 1; print changed}' \
+              flow-src/sample.c "$1"
+}
+actual=$(changed_lines flow-out/sample.c)
+[[ $reported == "$actual" ]]
+# Ensure this fixture actually exercised a multi-line rename.
+grep -Eq '(^|[^[:alnum:]_])(count|index|temp)([^[:alnum:]_]|$)' flow-out/sample.c
+"$bin" extract flow-out "${flow_args[@]}" | cmp - msg
+refuse 1 extract flow-out --key key --style stable
+refuse 2 extract flow-out "${flow_args[@]}" --max-lines 360
+"$bin" "${flow_embed[@]}" --out exact-lines --max-lines "$actual"
+diff -r flow-out exact-lines
+refuse 3 "${flow_embed[@]}" --out short-lines --max-lines "$((actual-1))"
+[[ ! -e short-lines ]]
+
+# Semantic must count only the five high-level carriers on this mixed fixture.
+semantic_args=(--key key --style semantic)
+cap=$("$bin" capacity flow-src "${semantic_args[@]}")
+printf '%s\n' "$cap"
+sum=0
+for field in rename mirror update schedule commute; do
+    [[ $cap =~ (^|[[:space:]])$field=([1-9][0-9]*)([[:space:]]|$) ]]
+    sum=$((sum + BASH_REMATCH[2]))
+done
+[[ $cap =~ (^|[[:space:]])sites=$sum([[:space:]]|$) ]]
+semantic_embed=(embed flow-src "${semantic_args[@]}" --payload msg)
+report=$("$bin" "${semantic_embed[@]}" --out semantic-out)
+printf '%s\n' "$report"
+actual=$(changed_lines semantic-out/sample.c)
+[[ $report =~ (^|[[:space:]])changed_lines=$actual([[:space:]]|$) ]]
+"$bin" extract semantic-out "${semantic_args[@]}" | cmp - msg
+"$bin" extract semantic-out "${semantic_args[@]}" --repair-sync | cmp - msg
+refuse 1 extract semantic-out "${flow_args[@]}"
+refuse 2 extract semantic-out "${semantic_args[@]}" --mode rs --repair-sync
+"$bin" "${semantic_embed[@]}" --out semantic-exact --max-lines "$actual" --check /bin/true
+diff -r semantic-out semantic-exact
+refuse 3 "${semantic_embed[@]}" --out semantic-short --max-lines "$((actual-1))"
+refuse 2 "${semantic_embed[@]}" --out semantic-rejected --check /bin/false
+[[ ! -e semantic-short && ! -e semantic-rejected ]]
+
+# Explicit RS repair is allowed for flow only. Reformat every marked return.
+mkdir reflow-src
+for i in {1..480}; do echo "function f$i(x){return call(x);}"; done > reflow-src/sample.js
+"$bin" embed reflow-src "${flow_args[@]}" --mode rs --payload msg --out reflow-out
+"$bin" extract reflow-out "${flow_args[@]}" --mode rs | cmp - msg
+grep -Fq 'return (call(x));' reflow-out/sample.js
+sed -i 's/return (call(x));/return (\n call(x));/g' reflow-out/sample.js
+refuse 1 extract reflow-out "${flow_args[@]}" --mode rs
+"$bin" extract reflow-out "${flow_args[@]}" --mode rs --repair-sync | cmp - msg
+refuse 1 extract reflow-out --key wrong --style flow --mode rs --repair-sync
+
 ln -s ../key in/link;refuse 2 capacity in --key key
 printf 'CLI tests passed\n'

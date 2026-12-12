@@ -1,23 +1,23 @@
-# CLLMark Native 1.1 · 盲提取源码水印
+# CLLMark Native 2.0 · 盲提取源码水印
 
 独立的 Linux C++20 实现，不改旧论文的规则、检测器、数据或固定基线。运行时使用 C 版 Tree-sitter、四种语法和 OpenSSL；不调用 Python，也不启动语言模型。旧水印和新帧不互通。提取不需要原文、预期消息、嵌入清单或原始文件数。
 
-**先看 [实测结果与限制](RESULTS.md)。** 稳定地恢复分散噪声、少改代码、提高载荷是不同目标。新方法不插入零宽字符、注释、死代码或重命名，仍可能留下肉眼可见的括号、引号或空格变化。没有把“能解析”“可逆”当成“通过功能用例”。
+**先看 [实测结果与限制](RESULTS.md)。** 稳定地恢复分散噪声、少改代码、提高载荷是不同目标。不插入零宽字符、注释或死代码。新增的 `--style flow` 和 `--style semantic` 可以改名或改变声明顺序，其他风格沿用原有写法，均非肉眼不可见。没有把“能解析”“可逆”当成“通过功能用例”。
 
 ## 快速开始
 
 从本目录运行。依赖 GNU Make、GCC/G++ 11 或更新、Linux/glibc 的 `renameat2`、OpenSSL 开发包、curl、tar、sha256sum；审计工具另用 OpenMP。第一次构建从 GitHub 下载固定版本并校验 `archives.sha256`；离线可预置同名压缩包到 `build/`。不需要初始化旧仓库的私有子模块。
 
 ```sh
-make -j4 test build/audit build/readback build/sync-audit
+make -j4 test build/audit build/readback build/sync-audit build/flow-audit build/short-audit build/flow-attack
 umask 077
 openssl rand 32 > owner.key
 printf 'registry-id-0042' > payload.bin
 bin=./build/cllmark
-$bin capacity /path/to/src --key owner.key --context release-42
-$bin embed /path/to/src --out /path/to/marked --key owner.key \
+$bin capacity /path/to/src --style flow --key owner.key --context release-42
+$bin embed /path/to/src --style flow --out /path/to/marked --key owner.key \
   --context release-42 --payload payload.bin --check /absolute/path/to/trusted-test
-$bin extract /path/to/marked --key owner.key --context release-42 > recovered.bin
+$bin extract /path/to/marked --style flow --key owner.key --context release-42 > recovered.bin
 cmp payload.bin recovered.bin
 ```
 
@@ -37,10 +37,12 @@ cmp payload.bin recovered.bin
 | `--style subtle` | 普通引号与复合表达式分组 | 位置少，可能拒绝嵌入 |
 | `--style syntax`（默认） | 另含部分原子表达式分组 | 可能产生 `x = (0)` 这类不自然的形式 |
 | `--style stable` | 减少 C、C++、JS 折行导致的位置变动；推荐配合 `extract --repair-sync` | 括号等改动仍可见；Python 沿用单行限制 |
+| `--style flow`（2.0，可选） | 局部变量绑定分析；C/C++ 还使用依赖图和受限整数等价变换 | 需要多轮解析，改名、比较方向和声明顺序可能可见，建议传 `--check` |
+| `--style semantic`（2.0，可选） | 只用上述五类程序分析载体，不以括号、引号或空格携带信息 | 对统一语法风格的依赖小，净容量通常远低于 `flow`，可能拒绝嵌入 |
 | `--style dense` | 另含部分列表逗号后的空格 | 更易被格式化清除 |
 
 - `--max-edits N` 是改动载体数硬上限，不是字符或行数。`--mode rs --packets N` 优先把前 N 个包分到不同文件；只在显式 rs 模式有效，提取必须传相同上限。删除时可能补入未嵌入包，额外消耗纠错余量。先 `capacity` 再试嵌入。大项目低改动示例：`--style subtle --mode rs --packets 40 --max-edits 120`（提取省略 `--max-edits`）。
-- `--repair-sync` 仅用于提取，可用于 `auto`、`bch` 或 `voyager`，不需要原始长度。BCH 支持一处连续增删 1–4 个载体并伴随少量翻转，或两处分离的单载体增删；Voyager 额外尝试恢复单点增删或丢弃整体失步的文件。按需开启，特别是**未检出时更慢**。与 `--repair-file` 可以同时使用。
+- `--repair-sync` 仅用于提取，可用于 `auto`、`bch` 或 `voyager`；`flow` 还支持 `rs` 的只读括号重识别。不需要原始长度。BCH 支持一处连续增删 1–4 个载体并伴随少量翻转，或两处分离的单载体增删；Voyager 额外尝试恢复单点增删或丢弃整体失步的文件。按需开启，特别是**未检出时更慢**。与 `--repair-file` 可以同时使用。
 - `--repair-file` 在普通解码失败后额外尝试补回一个文件的 BCH 位缺口。最多 64 个非空剩余文件、缺失 1–128 位、总码长不超过 2047。搜索只试文件边界，不承诺任意删除可逆。
 - `--stripes N --parity-stripes P`：单帧默认 N=1；多帧取 `2 ≤ N ≤ 64`、`1 ≤ P < N`，默认 P=1。按每个文件的相对位置切片；每片有独立密钥、8 字节消息摘要及 2 字节总长度。只要任意 N−P 片独立通过认证、其余片为擦除，就能恢复；摘要冲突直接拒绝。单帧 RS 净上限 243 字节；多帧理论上限 `(N−P) × 233` 字节，**实际以最小切片容量为准**。`capacity` 不扣编辑上限，也不承诺通过功能测试。1.0 的默认风格、帧和单校验条带格式保持不变。
 
@@ -54,6 +56,34 @@ $bin capacity /path/to/src "${args[@]}"
 $bin embed /path/to/src "${args[@]}" --payload payload.bin --out /path/to/bundle --check /absolute/path/to/trusted-test
 $bin extract /path/to/bundle "${args[@]}" | cmp - payload.bin
 ```
+
+## Flow：从程序分析得到载体
+
+`capacity --style flow` 或 `capacity --style semantic` 的 `sites` 指二元选择总数，不是可写入的净信息位数。`rename`、`mirror`、`commute`、`update`、`schedule` 是其中五类新选择各自的**位数**。一组声明可以贡献多位；一个标识符出现很多次仍只贡献一位。优先比较 `voyager_bytes`、`rs_bytes`、`bch_bytes`。默认风格仍是 `syntax`，旧版原生风格不自动切换。
+
+**如何选**：要提高短项目的覆盖率，先试 `flow`。若预计对方会统一全部引号或括号，先用 `semantic` 检查容量；够用时，它不写入也不读出这些低阶载体。两种风格的帧不能混用，也不会为了凑容量自动降级。外部改写如果改变了作用域、候选集或高层变换，仍可能丢失消息。
+
+### 局部等价类
+
+- **绑定与引用**（四语言）：在函数内建声明、作用域、同名引用和禁用名索引。候选是双向封闭的惯用名对（如 `cnt` ↔ `count`），或可逆的蛇形 / 驼峰拼写。按整个绑定改定义和所有相应引用，不搜索替换文本。重名、遮蔽、可能捕获已有引用时放弃。JS 仅考虑部分 `let` / `const`，Python 仅考虑部分赋值和循环目标，不改二者的形参。遇到若干动态求值、反射、推导式、闭包、宏等结构时保守退出。C/C++ 支持部分形参；块内 `extern` 和嵌套函数原型不是普通局部变量。
+- **值与副作用**（C/C++）：识别白名单内的整型声明，拒绝对未确定类型、带限定符、指针或引用做整数变换。比较镜像（`a < b` ↔ `b > a`）与交换律（`a + b` ↔ `b + a`，也覆盖 `* & | ^`）只接受两个简单整型原子，至少一个为可解析绑定。不会用结合律重排整个算式。只在结果被丢弃的独立语句或 `for` 更新处选择自增/自减写法；不改 `return i++` 里的更新。
+- **依赖图调度**（C/C++）：在同一复合语句中划分最多八条连续的单定义整数初始化。只准许对新自动变量的写入，以及由常量、已解析整数和有限运算组成的读集合。注释分隔、调用、解引用、不明确类型或其他语句中断当前连续区域。若定义 `a` 的语句被 `b` 的初始化读取，就添加 `a → b`。只有满足全部依赖的拓扑序能进入码本。
+
+例如 `int a=1; int b=a+2; int c=a+3; int d=b+c;` 的中间两条可以交换，首尾不行，因此调度有一位，而不是按四条独立声明计算。这里的“可以”以本实现的局部模型为前提，不是全语言的等价证明。
+
+### 调度编码及盲读
+
+给定已选语句集合 `S`，末态 `F(全集)=1`；其他状态 `F(S)=Σ F(S∪{v})`，只对前驱都已选且未在 `S` 中的 `v` 求和。位掩码动态规划耗时 `O(n·2ⁿ)`、空间 `O(2ⁿ)`，`n≤8`。对可选语句以改名前后共有的名字代表排序，逐项累加跳过的分支大小得到原序号；选择目标序号时反向查找分支。若排序键冲突就跳过。
+
+合法序数未必是 2 的幂。按 `F(∅)` 的二进制分解从高到低把连续序号切成若干块，只使用原序号所在块。例如六种合法序切成 `[0,4)` 与 `[4,6)`，分别提供两位和一位。编码不会跨块，解码器从当前顺序即可确定块，不用原件。单元素块没有调度位；这不是所有分布上的最大容量。
+
+**避免层间失步**：`flow.cpp` 依次把调度、名字、运算符选择读出并映射到各自的标准代表，在最终代表上调用 `stable`。写入时先处理 `stable`，再按相反顺序重新解析并恢复目标变体。`Site` 在各自阶段的坐标系内，不能拿不同层的偏移直接修改原文。输出必须重新解析得到相同的载体种类和目标位，按原位逆变换必须逐字节还原，再盲读认证帧。单条带 Flow 与 `stable` 共用文件 RS 点地址以减少碰撞带来的覆盖变化，认证和掩码仍分域。
+
+**格式化恢复**：只在普通读回失败且指定 `--repair-sync` 时，额外允许把 C、C++、JS 括号与表达式之间仅增加空白的形式视为已加括号，然后重新验证整帧。它不是可写候选。例如 JS `return (` 后有换行时，贸然去掉括号可能触发自动分号插入。两种读法都不得用预期消息选答案。
+
+**可见改动**：`--max-lines N` 按同一文件、同一行号逐字节比较；同一行改多处只计一行，一次改名涉及十行就计十行。和 `--max-edits` 一样只做硬拒绝，不承诺搜索满足预算的替代方案。`flow` 与 `semantic` 写入报告含 `changed_lines`。希望少改时先试 `--mode rs`，再按 `capacity` 和实际测试设置预算。
+
+局部分析不是编译器的全程序类型检查：外部头文件宏、反射、源码检查、地址布局、未定义行为、项目命名规范等仍可能影响结果。格式化后的恢复也不能外推到重构、系统改名或全部候选被抹除。对过短的文件，可以把多个文件放在同一目录共同承载一帧；此时证明对象是**整个目录**，不能声称每个文件都可独立追踪。
 
 ## 编码与失败边界
 

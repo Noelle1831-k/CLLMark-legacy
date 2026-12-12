@@ -375,7 +375,9 @@ void parity_tests() {
     }
 }
 } // namespace
+void flow_tests();
 int main() try {
+    flow_tests();
     trellis_tests();
     rs_tests();
     bch_tests();

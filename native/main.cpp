@@ -59,14 +59,14 @@ void publish(const fs::path &root, const fs::path &out, const Cover &files, cons
     if (renameat2(AT_FDCWD, ready.c_str(), AT_FDCWD, dest.c_str(), RENAME_NOREPLACE))
         throw std::system_error(errno, std::generic_category(), "publish output");
 }
-constexpr View help = R"(CLLMark Native 1.1 - blind authenticated source watermarks
+constexpr View help = R"(CLLMark Native 2.0 - blind authenticated source watermarks
   cllmark capacity SRC --key FILE [options]
   cllmark embed SRC --key FILE --payload FILE --out NEW_DIR [options]
   cllmark extract SRC --key FILE [options] > recovered.bin
-  --mode auto|voyager|bch|rs   --style syntax|stable|subtle|dense   --context ID
+  --mode auto|voyager|bch|rs   --style syntax|stable|flow|semantic|subtle|dense   --context ID
   --stripes 1..64    --parity-stripes P (default: 1 for N>1)
-  --max-edits N (embed only)   --repair-file (extract only)
-  --repair-sync (extract only, BCH: search one run of 1..4 sites or two single slips)
+  --max-edits N --max-lines N (embed only)   --repair-file (extract only)
+  --repair-sync (extract only: BCH slips, Voyager alignment, Flow reflow)
   --packets N (per stripe, requires --mode rs; use the same value during extraction)
   --check EXECUTABLE (embed only, run trusted tests before publication)
 Use a separate binary watermark key; keep key and payload outside SRC.
@@ -128,9 +128,10 @@ int main(int argc, char **argv) try {
             payload = arg;
         else if (flag == "--out" && action == "embed")
             out = arg;
-        else if (flag == "--max-edits" && action == "embed") {
+        else if ((flag == "--max-edits" || flag == "--max-lines") && action == "embed") {
+            auto &budget = flag == "--max-edits" ? opt.max_edits : opt.max_lines;
             auto end = arg.data() + arg.size();
-            auto [p, ec] = std::from_chars(arg.data(), end, opt.max_edits);
+            auto [p, ec] = std::from_chars(arg.data(), end, budget);
             if (ec != std::errc{} || p != end)
                 throw std::invalid_argument("invalid edit budget");
         } else
@@ -147,7 +148,17 @@ int main(int argc, char **argv) try {
         for (auto &f : c)
             sites += f.sites.size();
         std::cout << "files=" << c.size() << " sites=" << sites << " voyager_bytes=" << cap.voyager
-                  << " rs_bytes=" << cap.rs << " bch_bytes=" << cap.bch << '\n';
+                  << " rs_bytes=" << cap.rs << " bch_bytes=" << cap.bch;
+        if (opt.style == "flow" || opt.style == "semantic") {
+            std::array<size_t, Site::Commute + 1> n{};
+            for (auto &f : c)
+                for (auto &s : f.sites)
+                    ++n[s.kind];
+            std::cout << " rename=" << n[Site::Rename] << " mirror=" << n[Site::Mirror]
+                      << " update=" << n[Site::Update] << " schedule=" << n[Site::Schedule]
+                      << " commute=" << n[Site::Commute];
+        }
+        std::cout << '\n';
     } else if (action == "embed") {
         if (payload.empty() || out.empty())
             throw std::invalid_argument("--payload and --out required");
@@ -157,6 +168,8 @@ int main(int argc, char **argv) try {
         publish(root, out, c, test);
         std::cout << "mode=" << plan.mode << " payload_bytes=" << msg.size() << " edits=" << plan.edits
                   << " stripes=" << opt.stripes;
+        if (opt.style == "flow" || opt.style == "semantic" || opt.max_lines != SIZE_MAX)
+            std::cout << " changed_lines=" << plan.changed_lines;
         if (opt.stripes == 1)
             std::cout << " width=" << plan.width << " symbols=" << plan.symbols
                       << " parity=" << plan.parity;
