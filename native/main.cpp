@@ -1,0 +1,173 @@
+#include "mark.hpp"
+#include <charconv>
+#include <cstdio>
+#include <fcntl.h>
+#include <iostream>
+#include <sys/wait.h>
+#include <unistd.h>
+using namespace mark;
+namespace {
+struct Stage {
+    fs::path path;
+    explicit Stage(const fs::path &parent) {
+        auto name = (parent / ".cllmark-XXXXXX").string();
+        if (!mkdtemp(name.data()))
+            throw std::system_error(errno, std::generic_category(), "create staging directory");
+        path = name;
+    }
+    ~Stage() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+// No shell expansion. The caller must trust the explicit test executable and
+// project, or provide their own sandbox. Build artifacts stay in the trial copy.
+void check_project(const fs::path &test, const fs::path &work) {
+    auto command = fs::canonical(test);
+    pid_t pid = fork();
+    if (pid < 0)
+        throw std::system_error(errno, std::generic_category(), "fork");
+    if (!pid) {
+        if (chdir(work.c_str()) < 0)
+            _exit(126);
+        execl(command.c_str(), command.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            throw std::system_error(errno, std::generic_category(), "waitpid");
+    if (!WIFEXITED(status) || WEXITSTATUS(status))
+        throw std::runtime_error("project tests failed; nothing published");
+}
+void publish(const fs::path &root, const fs::path &out, const Cover &files, const fs::path &test) {
+    auto dest = fs::absolute(out);
+    auto rel = fs::weakly_canonical(dest).lexically_relative(fs::canonical(root));
+    if (rel.empty() || *rel.begin() != ".." || fs::is_symlink(dest) || fs::exists(dest) ||
+        dest.filename().empty())
+        throw std::invalid_argument("output must be new and outside the input tree");
+    Stage stage(dest.parent_path());
+    auto ready = stage.path / "source";
+    fs::copy(root, ready, fs::copy_options::recursive);
+    for (auto &f : files)
+        write_file(ready / f.name, f.text);
+    if (!test.empty()) {
+        auto work = stage.path / "trial";
+        fs::copy(ready, work, fs::copy_options::recursive);
+        check_project(test, work);
+    }
+    if (renameat2(AT_FDCWD, ready.c_str(), AT_FDCWD, dest.c_str(), RENAME_NOREPLACE))
+        throw std::system_error(errno, std::generic_category(), "publish output");
+}
+constexpr View help = R"(CLLMark Native 1.0 - blind authenticated source watermarks
+  cllmark capacity SRC --key FILE [options]
+  cllmark embed SRC --key FILE --payload FILE --out NEW_DIR [options]
+  cllmark extract SRC --key FILE [options] > recovered.bin
+  --mode auto|voyager|bch|rs   --style syntax|subtle|dense   --context ID
+  --stripes 1..64    --max-edits N (embed only)   --repair-file (extract only)
+  --packets N (per stripe, requires --mode rs; use the same value during extraction)
+  --check EXECUTABLE (embed only, run trusted tests before publication)
+Use a separate binary watermark key; keep key and payload outside SRC.
+Exit: 0 success, 1 no authenticated frame, 2 invalid input, 3 insufficient capacity.
+)";
+void outside(fs::path root, fs::path path) {
+    auto rel = fs::canonical(path).lexically_relative(fs::canonical(root));
+    if (rel.empty() || *rel.begin() != ".." || !fs::is_regular_file(path))
+        throw std::invalid_argument("key and payload must be regular files outside the source directory");
+}
+} // namespace
+int main(int argc, char **argv) try {
+    if (argc == 2 && View(argv[1]) == "--help") {
+        std::cout << help;
+        return 0;
+    }
+    if (argc < 5)
+        throw std::invalid_argument(string(help));
+    View action = argv[1];
+    fs::path root = argv[2], out, payload, key, test;
+    Options opt;
+    for (int i = 3; i < argc; i++) {
+        View flag = argv[i];
+        if (flag == "--repair-file" && action == "extract") {
+            opt.repair = true;
+            continue;
+        }
+        if (++i >= argc)
+            throw std::invalid_argument("missing option value");
+        View arg = argv[i];
+        if (flag == "--key")
+            key = arg;
+        else if (flag == "--style")
+            opt.style = arg;
+        else if (flag == "--packets") {
+            auto end = arg.data() + arg.size();
+            auto [p, ec] = std::from_chars(arg.data(), end, opt.packets);
+            if (ec != std::errc{} || p != end || !opt.packets || opt.packets == SIZE_MAX)
+                throw std::invalid_argument("invalid packet budget");
+        } else if (flag == "--mode")
+            opt.mode = arg;
+        else if (flag == "--check" && action == "embed") {
+            if (arg.empty())
+                throw std::invalid_argument("empty test path");
+            test = arg;
+        } else if (flag == "--context")
+            opt.context = arg;
+        else if (flag == "--stripes") {
+            auto end = arg.data() + arg.size();
+            auto [p, ec] = std::from_chars(arg.data(), end, opt.stripes);
+            if (ec != std::errc{} || p != end)
+                throw std::invalid_argument("invalid stripe count");
+        } else if (flag == "--payload" && action == "embed")
+            payload = arg;
+        else if (flag == "--out" && action == "embed")
+            out = arg;
+        else if (flag == "--max-edits" && action == "embed") {
+            auto end = arg.data() + arg.size();
+            auto [p, ec] = std::from_chars(arg.data(), end, opt.max_edits);
+            if (ec != std::errc{} || p != end)
+                throw std::invalid_argument("invalid edit budget");
+        } else
+            throw std::invalid_argument("invalid option: " + string(flag));
+    }
+    if (key.empty())
+        throw std::invalid_argument("--key required");
+    outside(root, key);
+    opt.key = read_file(key);
+    auto c = load(root, opt.style);
+    if (action == "capacity") {
+        auto cap = capacity(c, opt);
+        size_t sites = 0;
+        for (auto &f : c)
+            sites += f.sites.size();
+        std::cout << "files=" << c.size() << " sites=" << sites << " voyager_bytes=" << cap.voyager
+                  << " rs_bytes=" << cap.rs << " bch_bytes=" << cap.bch << '\n';
+    } else if (action == "embed") {
+        if (payload.empty() || out.empty())
+            throw std::invalid_argument("--payload and --out required");
+        outside(root, payload);
+        auto msg = read_file(payload);
+        auto plan = embed(c, opt, msg);
+        publish(root, out, c, test);
+        std::cout << "mode=" << plan.mode << " payload_bytes=" << msg.size() << " edits=" << plan.edits
+                  << " stripes=" << opt.stripes;
+        if (opt.stripes == 1)
+            std::cout << " width=" << plan.width << " symbols=" << plan.symbols
+                      << " parity=" << plan.parity;
+        std::cout << "\n";
+    } else if (action == "extract") {
+        auto result = extract(c, opt);
+        if (!result)
+            return 1;
+        std::cout.write(result->data(), result->size());
+        if (!std::cout)
+            return 2;
+    } else
+        throw std::invalid_argument(string(help));
+    return 0;
+} catch (const NoSpace &e) {
+    std::cerr << e.what() << '\n';
+    return 3;
+} catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 2;
+}
