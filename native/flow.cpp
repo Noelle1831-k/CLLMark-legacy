@@ -132,6 +132,104 @@ string orbit(View s) {
     return p.empty() || s < p ? string(s) : p;
 }
 
+// Closed lexical families. Every spelling, including camel/snake variants of
+// the same compound, must reconstruct the *same* ordered dictionary on read.
+// Never allocate arbitrary suffixes or rename externally visible symbols.
+using Lexicon = vector<string>;
+Lexicon vocabulary(View id) {
+    static const auto table = [] {
+        std::map<string, Lexicon, std::less<>> dictionary;
+        for (const Lexicon &words :
+             vector<Lexicon>{{"i", "j", "k", "idx", "index", "pos", "position", "ix"},
+                             {"n", "m", "len", "length", "size", "sz", "num", "number"},
+                             {"cnt", "count", "counter", "tally"},
+                             {"res", "result", "ans", "answer", "out", "output", "ret", "retval"},
+                             {"tmp", "temp", "tmpVal", "tempValue"},
+                             {"val", "value", "v", "item"},
+                             {"sum", "total", "acc", "subtotal"},
+                             {"cur", "current", "curr", "now"},
+                             {"prev", "previous", "last", "prior"},
+                             {"s", "str", "text", "stringValue"},
+                             {"buf", "buffer", "data", "storage"},
+                             {"it", "iter", "iterator", "cursor"},
+                             {"x", "y", "z", "w"},
+                             {"a", "b", "c", "d"},
+                             {"l", "left", "lo", "low"},
+                             {"r", "right", "hi", "high"},
+                             {"arr", "array", "vec", "values"},
+                             {"flag", "ok", "valid", "isValid"},
+                             {"t", "time"}}) {
+            // Own keys: the initializer lists are temporary.
+            for (const auto &word : words)
+                dictionary.emplace(word, words);
+        }
+        return dictionary;
+    }();
+    if (auto it = table.find(id); it != table.end())
+        return it->second;
+    // Factor *compound* names into independently reversible morphemes. Do
+    // not form names by appending counters. Only admit full camel/snake
+    // round trips; cap the product before rank arithmetic.
+    auto other = partner(id);
+    if (other.empty() || table.contains(other))
+        return {};
+    View snake = id.find('_') == View::npos ? View(other) : id;
+    if (snake.find('_') == View::npos)
+        return id < other ? Lexicon{string(id), other} : Lexicon{other, string(id)};
+    static const auto tokens = [] {
+        std::map<View, View> pairs;
+        for (auto [a, b] : std::initializer_list<std::pair<View, View>>{
+                 {"idx", "index"},       {"cnt", "count"},    {"val", "value"},     {"len", "length"},
+                 {"num", "number"},      {"sz", "size"},      {"cur", "current"},   {"prev", "previous"},
+                 {"res", "result"},      {"ans", "answer"},   {"str", "string"},    {"pos", "position"},
+                 {"buf", "buffer"},      {"arr", "array"},    {"vec", "vector"},    {"src", "source"},
+                 {"dst", "destination"}, {"ptr", "pointer"},  {"col", "column"},    {"tmp", "temp"},
+                 {"min", "minimum"},     {"max", "maximum"},  {"sum", "total"},     {"diff", "difference"},
+                 {"acc", "accumulator"}, {"elem", "element"}, {"msg", "message"},   {"err", "error"},
+                 {"out", "output"},      {"arg", "argument"}, {"iter", "iterator"}, {"rem", "remainder"},
+                 {"start", "begin"},     {"end", "stop"},     {"lo", "low"},        {"hi", "high"}}) {
+            pairs.emplace(a, b);
+            pairs.emplace(b, a);
+        }
+        return pairs;
+    }();
+    Lexicon product{string{}};
+    while (!snake.empty()) {
+        auto cut = snake.find('_');
+        View part = snake.substr(0, cut);
+        auto it = tokens.find(part);
+        auto n = product.size();
+        for (size_t i = 0; i < n; ++i) {
+            auto &prefix = product[i];
+            if (!prefix.empty())
+                prefix += '_';
+            if (it != tokens.end() && n < 16) {
+                string next = prefix + string(std::max(part, it->second));
+                prefix += std::min(part, it->second);
+                product.push_back(std::move(next));
+            } else
+                prefix += part;
+        }
+        if (cut == View::npos)
+            break;
+        snake.remove_prefix(cut + 1);
+    }
+    Lexicon words;
+    for (auto &a : product) {
+        auto b = partner(a);
+        if (b.empty() || table.contains(a) || table.contains(b))
+            continue;
+        words.push_back(a);
+        words.push_back(std::move(b));
+    }
+    if (std::find(words.begin(), words.end(), id) == words.end())
+        return {};
+    return words;
+}
+string palette_key(View id) {
+    auto words = vocabulary(id);
+    return words.empty() ? string(id) : words.front();
+}
 // Declarations in the admitted subset have one direct binding. A use must
 // be dominated lexically by exactly one supported definition. Ignore neither
 // shadow declarations nor syntactically ambiguous names: fence the binding.
@@ -145,6 +243,7 @@ struct Function {
     View ext;
     Node fn, body;
     vector<Node> nodes;
+    bool rich = false;
     vector<Binding> defs;
     std::map<View, vector<size_t>> names;
     std::map<View, vector<Node>> uses;
@@ -339,6 +438,68 @@ struct Function {
         }
         return nullptr;
     }
+    // A family with A free spellings and k bindings is one injective
+    // assignment, not k independent binary choices. Rank its A!/(A-k)!
+    // permutations in declaration order with truncated Lehmer digits.
+    void allocate() {
+        std::map<string, vector<const Binding *>> groups;
+        std::set<View> mobile;
+        for (auto &d : defs) {
+            View id = str(d.name);
+            if (!d.safe || (!d.local && !cxx()) || names.at(id).size() != 1 ||
+                uses.at(id).size() != d.uses.size() || vocabulary(id).empty())
+                continue;
+            groups[palette_key(id)].push_back(&d);
+            mobile.insert(id);
+        }
+        for (auto &[key, group] : groups) {
+            auto free = vocabulary(key);
+            std::erase_if(free, [&](const string &w) {
+                return forbidden.contains(w) || (uses.contains(w) && !mobile.contains(w)) ||
+                       (ext == ".py" && w == "dir");
+            });
+            if (free.size() < group.size() || group.size() > 8)
+                continue;
+            uint64_t count = 1, rank = 0;
+            auto remaining = free;
+            size_t cost = 0;
+            for (auto d : group) {
+                auto p = std::find(remaining.begin(), remaining.end(), str(d->name));
+                if (p == remaining.end()) {
+                    count = 0;
+                    break;
+                }
+                rank = rank * remaining.size() + (p - remaining.begin());
+                count *= remaining.size();
+                remaining.erase(p);
+                ++cost;
+            }
+            if (count < 2)
+                continue;
+            // Disjoint dyadic bands preserve *every* original assignment,
+            // including tail ranks, without a decoder side table.
+            uint64_t base = 0, width = std::bit_floor(count);
+            while (rank >= base + width) {
+                base += width;
+                width = std::bit_floor(count - base);
+            }
+            uint64_t selected = base;
+            for (uint64_t bit = 1; bit < width; bit <<= 1)
+                if (stage.select(Site::Rename, group.front()->name, !!((rank - base) & bit),
+                                 Byte(std::min<size_t>(32, 3 + cost))))
+                    selected += bit;
+            if (selected == rank)
+                continue;
+            for (auto d : group) {
+                count /= free.size();
+                auto p = free.begin() + selected / count;
+                for (Node token : d->uses)
+                    stage.edit(token, *p);
+                selected %= count;
+                free.erase(p);
+            }
+        }
+    }
     void rename() {
         for (auto &d : defs) {
             if (!d.safe || (!d.local && !cxx()))
@@ -381,11 +542,100 @@ struct Function {
     bool literal(Node n) const {
         return kind(n) == "number_literal" && str(n).find_first_not_of("0123456789") == View::npos;
     }
+    // Pure, statically integral expression trees only. A scalar atom and a
+    // strictly tighter subtree can trade places without reassociation.
+    // A top-down antichain makes the edits disjoint; a second (atom) pass
+    // can still operate inside the normalized child.
+    static int precedence(View op) {
+        if (op == "*")
+            return 8;
+        if (op == "+" || op == "-")
+            return 7;
+        if (is(op, {"<", ">", "<=", ">="}))
+            return 6;
+        if (is(op, {"==", "!="}))
+            return 5;
+        if (op == "&")
+            return 4;
+        if (op == "^")
+            return 3;
+        if (op == "|")
+            return 2;
+        return 0;
+    }
+    bool pure(Node n, unsigned budget = 12) const {
+        if (!budget)
+            return false;
+        if (scalar(n) || literal(n))
+            return true;
+        if (kind(n) == "parenthesized_expression" && count(n) == 3)
+            return pure(child(n, 1), budget - 1);
+        return kind(n) == "binary_expression" && count(n) == 3 && precedence(kind(child(n, 1))) &&
+               pure(child(n, 0), budget - 1) && pure(child(n, 2), budget - 1);
+    }
+    void subtrees() {
+        unsigned end = 0;
+        for (auto n : nodes) {
+            if (lo(n) < end || str(n).find_first_of("/\\\r\n") != View::npos)
+                continue;
+            if (kind(n) == "conditional_expression" && count(n) == 5) {
+                // Branch polarity is independent of the mirror bit: < and >
+                // are strict; >= and <= are weak. Preserve both lazy arms.
+                auto cond = child(n, 0), yes = child(n, 2), no = child(n, 4);
+                if (kind(cond) != "binary_expression" || count(cond) != 3 || str(yes) == str(no) ||
+                    !pure(cond) || !pure(yes) || !pure(no))
+                    continue;
+                auto op = child(cond, 1);
+                auto s = kind(op);
+                if (!is(s, {"<", ">", "<=", ">=", "==", "!="}))
+                    continue;
+                Byte bit = is(s, {"<=", ">=", "!="});
+                if (stage.select(Site::TreeSwap, n, bit, 6) != bit) {
+                    stage.edit(op, s == "<"    ? ">="
+                                   : s == ">"  ? "<="
+                                   : s == "<=" ? ">"
+                                   : s == ">=" ? "<"
+                                   : s == "==" ? "!="
+                                               : "==");
+                    stage.edit(yes, str(no));
+                    stage.edit(no, str(yes));
+                }
+                end = hi(n);
+                continue;
+            }
+            if (kind(n) != "binary_expression" || count(n) != 3)
+                continue;
+            auto a = child(n, 0), op = child(n, 1), b = child(n, 2);
+            auto s = kind(op);
+            if (!precedence(s) || s == "-")
+                continue;
+            auto atom = [&](Node x) { return scalar(x) || literal(x); };
+            if (atom(a) == atom(b))
+                continue;
+            Node tree = atom(a) ? b : a;
+            if (kind(tree) != "binary_expression" || count(tree) != 3 ||
+                precedence(kind(child(tree, 1))) <= precedence(s) || !pure(tree))
+                continue;
+            Byte bit = atom(a);
+            if (stage.select(Site::TreeSwap, n, bit, 5) != bit) {
+                string reverse(s);
+                if (s[0] == '<' || s[0] == '>')
+                    reverse[0] = s[0] == '<' ? '>' : '<';
+                stage.edit(a, str(b));
+                stage.edit(op, reverse);
+                stage.edit(b, str(a));
+            }
+            end = hi(n);
+        }
+    }
     // Memory, exceptions, implicit conversions and side effects are barriers.
     // Restrict operand exchange to two built-in integral atoms. No calls, casts,
     // chained comparisons, overloaded operators or floating-point rewrites.
     void operators() {
+        unsigned skip = 0;
         for (Node n : nodes) {
+            if (lo(n) < skip)
+                continue;
             auto k = kind(n);
             if (k == "binary_expression" && count(n) == 3) {
                 auto a = child(n, 0), op = child(n, 1), b = child(n, 2);
@@ -424,6 +674,21 @@ struct Function {
                 string name(str(id));
                 for (string sign : {"+", "-"}) {
                     string pre = sign + sign + name, post = name + sign + sign;
+                    if (rich) {
+                        // Four equivalent discarded-value updates, not two
+                        // independent rewrites that might overlap.
+                        const std::array choices{pre, post, name + " " + sign + "= 1",
+                                                 name + " = " + name + " " + sign + " 1"};
+                        auto p = std::find(choices.begin(), choices.end(), str(n));
+                        if (p == choices.end())
+                            continue;
+                        unsigned old = p - choices.begin();
+                        unsigned next = stage.select(Site::Update, n, old & 1, 2);
+                        next |= stage.select(Site::Update, n, old >> 1, 2) << 1;
+                        stage.edit(n, choices[next]);
+                        skip = hi(n);
+                        break;
+                    }
                     // The value of the expression must be discarded. Preserve
                     // the exact inverse even when both spellings are common.
                     string zero = pre, one = post;
@@ -459,7 +724,7 @@ struct Function {
         Node decl = named(n, 1), name = field(decl, "declarator"), rhs = field(decl, "value");
         if (!scalar(name) || ts_node_is_null(rhs) || str(n).find_first_of("/\\\n\r") != View::npos)
             return {};
-        Item out{n, orbit(str(name)), {}, str(name)};
+        Item out{n, rich ? palette_key(str(name)) : orbit(str(name)), {}, str(name)};
         vector<Node> work{rhs};
         while (!work.empty()) {
             auto v = work.back();
@@ -572,7 +837,7 @@ struct Function {
 
 // Only operate within complete function definitions. Do not attempt to parse
 // C preprocessor replacement lists, template or macro bodies as expressions.
-void analyze(Stage &s, View ext, Node root, Kind pass) {
+void analyze(Stage &s, View ext, Node root, Kind pass, bool rich) {
     bool c = ext == ".c" || ext == ".cpp";
     if (!c && pass != Site::Rename)
         return;
@@ -599,24 +864,34 @@ void analyze(Stage &s, View ext, Node root, Kind pass) {
     }
     for (Node fn : functions) {
         Function f(s, ext, fn);
+        f.rich = rich;
         if (f.blocked)
             continue;
+        if (pass == Site::TreeSwap) {
+            f.subtrees();
+            continue;
+        }
         if (pass == Site::Schedule)
             f.schedules();
         else if (pass == Site::Rename)
-            f.rename();
+            rich ? f.allocate() : f.rename();
         else
             f.operators();
     }
 }
-constexpr std::array layers{Site::Schedule, Site::Rename, Site::Mirror};
+constexpr std::array layers{Site::Schedule, Site::Rename, Site::TreeSwap, Site::Mirror};
 struct Form {
+    bool rich;
     vector<Site> sites;
     std::array<size_t, layers.size() + 1> boundaries{};
     string normal;
-    Form(View input, View ext, Profile profile) : normal(input) {
+    Form(View input, View ext, Profile profile) : rich(profile == Profile::Orbit), normal(input) {
         Tree tree(nullptr, ts_tree_delete);
         for (size_t i = 0; i < layers.size(); i++) {
+            if (!rich && layers[i] == Site::TreeSwap) {
+                boundaries[i + 1] = sites.size();
+                continue;
+            }
             if (!tree)
                 tree = parse_tree(normal, ext);
             if (!tree) {
@@ -625,7 +900,7 @@ struct Form {
                 throw std::runtime_error("unparsable semantic representative");
             }
             Stage stage{normal, sites, nullptr, 0, 0, {}};
-            analyze(stage, ext, ts_tree_root_node(tree.get()), layers[i]);
+            analyze(stage, ext, ts_tree_root_node(tree.get()), layers[i], rich);
             boundaries[i + 1] = sites.size();
             if (!stage.edits.empty()) {
                 normal = stage.render();
@@ -652,7 +927,7 @@ struct Form {
             if (!tree)
                 throw std::runtime_error("invalid flow syntax: " + f.name);
             Stage stage{out, sites, &target, boundaries[i], boundaries[i + 1], {}};
-            analyze(stage, ext, ts_tree_root_node(tree.get()), layers[i]);
+            analyze(stage, ext, ts_tree_root_node(tree.get()), layers[i], rich);
             out = stage.render();
         }
         return out;

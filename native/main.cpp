@@ -48,27 +48,41 @@ void publish(const fs::path &root, const fs::path &out, const Cover &files, cons
         throw std::invalid_argument("output must be new and outside the input tree");
     Stage stage(dest.parent_path());
     auto ready = stage.path / "source";
-    fs::copy(root, ready, fs::copy_options::recursive);
-    for (auto &f : files)
-        write_file(ready / f.name, f.text);
-    if (!test.empty()) {
-        auto work = stage.path / "trial";
-        fs::copy(ready, work, fs::copy_options::recursive);
-        check_project(test, work);
+    if (fs::is_regular_file(root)) {
+        if (dest.extension() != root.extension())
+            throw std::invalid_argument("preserve file extension");
+        write_file(ready, files.at(0).text);
+        if (!test.empty()) {
+            auto work = stage.path / "trial";
+            fs::create_directory(work);
+            write_file(work / root.filename(), files.at(0).text);
+            check_project(test, work);
+        }
+    } else {
+        fs::copy(root, ready, fs::copy_options::recursive);
+        for (auto &f : files)
+            write_file(ready / f.name, f.text);
+        if (!test.empty()) {
+            auto work = stage.path / "trial";
+            fs::copy(ready, work, fs::copy_options::recursive);
+            check_project(test, work);
+        }
     }
     if (renameat2(AT_FDCWD, ready.c_str(), AT_FDCWD, dest.c_str(), RENAME_NOREPLACE))
         throw std::system_error(errno, std::generic_category(), "publish output");
 }
-constexpr View help = R"(CLLMark Native 2.0 - blind authenticated source watermarks
+constexpr View help = R"(CLLMark Native 3.0 - blind authenticated source watermarks
   cllmark capacity SRC --key FILE [options]
   cllmark embed SRC --key FILE --payload FILE --out NEW_DIR [options]
   cllmark extract SRC --key FILE [options] > recovered.bin
-  --mode auto|voyager|bch|rs   --style syntax|stable|flow|semantic|subtle|dense   --context ID
+  --mode auto|voyager|bch|rs   --style syntax|stable|flow|orbit|semantic|subtle|dense   --context ID
   --stripes 1..64    --parity-stripes P (default: 1 for N>1)
   --max-edits N --max-lines N (embed only)   --repair-file (extract only)
   --repair-sync (extract only: BCH slips, Voyager alignment, Flow reflow)
+  --recover-compact (extract only: orbit/auto; weaker list evidence if strict read fails)
   --packets N (per stripe, requires --mode rs; use the same value during extraction)
   --check EXECUTABLE (embed only, run trusted tests before publication)
+SRC is one source file or one project directory. Each carries one complete payload.
 Use a separate binary watermark key; keep key and payload outside SRC.
 Exit: 0 success, 1 no authenticated frame, 2 invalid input, 3 insufficient capacity.
 )";
@@ -88,8 +102,13 @@ int main(int argc, char **argv) try {
     View action = argv[1];
     fs::path root = argv[2], out, payload, key, test;
     Options opt;
+    bool soft = false;
     for (int i = 3; i < argc; i++) {
         View flag = argv[i];
+        if (flag == "--recover-compact" && action == "extract") {
+            soft = true;
+            continue;
+        }
         if (flag == "--repair-sync" && action == "extract") {
             opt.repair_sync = true;
             continue;
@@ -137,6 +156,8 @@ int main(int argc, char **argv) try {
         } else
             throw std::invalid_argument("invalid option: " + string(flag));
     }
+    if (soft && (opt.style != "orbit" || opt.mode != "auto" || opt.stripes != 1))
+        throw std::invalid_argument("--recover-compact requires orbit, auto and one stripe");
     if (key.empty())
         throw std::invalid_argument("--key required");
     outside(root, key);
@@ -149,14 +170,17 @@ int main(int argc, char **argv) try {
             sites += f.sites.size();
         std::cout << "files=" << c.size() << " sites=" << sites << " voyager_bytes=" << cap.voyager
                   << " rs_bytes=" << cap.rs << " bch_bytes=" << cap.bch;
-        if (opt.style == "flow" || opt.style == "semantic") {
-            std::array<size_t, Site::Commute + 1> n{};
+        if (opt.style == "flow" || opt.style == "orbit" || opt.style == "semantic") {
+            std::array<size_t, Site::TreeSwap + 1> n{};
             for (auto &f : c)
                 for (auto &s : f.sites)
                     ++n[s.kind];
             std::cout << " rename=" << n[Site::Rename] << " mirror=" << n[Site::Mirror]
                       << " update=" << n[Site::Update] << " schedule=" << n[Site::Schedule]
                       << " commute=" << n[Site::Commute];
+            if (opt.style == "orbit")
+                std::cout << " tree=" << n[Site::TreeSwap]
+                          << " compact4=" << (opt.mode == "auto" && opt.stripes == 1 && sites >= 103);
         }
         std::cout << '\n';
     } else if (action == "embed") {
@@ -168,7 +192,8 @@ int main(int argc, char **argv) try {
         publish(root, out, c, test);
         std::cout << "mode=" << plan.mode << " payload_bytes=" << msg.size() << " edits=" << plan.edits
                   << " stripes=" << opt.stripes;
-        if (opt.style == "flow" || opt.style == "semantic" || opt.max_lines != SIZE_MAX)
+        if (opt.style == "flow" || opt.style == "orbit" || opt.style == "semantic" ||
+            opt.max_lines != SIZE_MAX)
             std::cout << " changed_lines=" << plan.changed_lines;
         if (opt.stripes == 1)
             std::cout << " width=" << plan.width << " symbols=" << plan.symbols
@@ -178,6 +203,11 @@ int main(int argc, char **argv) try {
         std::cout << "\n";
     } else if (action == "extract") {
         auto result = extract(c, opt);
+        if (!result && soft) {
+            result = recover_compact(c, opt);
+            if (result)
+                std::cerr << "warning: soft compact recovery, not strict authentication\n";
+        }
         if (!result)
             return 1;
         std::cout.write(result->data(), result->size());

@@ -2,6 +2,7 @@
 // Syndrome decoding here; interleaved burst and missing-file recovery in link.cpp.
 #include <algorithm>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -13,9 +14,18 @@ struct BCH {
     Poly exp, log;
     Bits generator;
 
-    explicit BCH(int n) : order(255), t((n + 19) / 20) {
+    explicit BCH(int n, int radius = 0) : order(255), t(radius ? radius : (n + 19) / 20) {
         int primitive = 0x11d;
-        if (n > 1023) {
+        if (radius && n <= 31) {
+            order = 31;
+            primitive = 0x25;
+        } else if (radius && n <= 63) {
+            order = 63;
+            primitive = 0x43;
+        } else if (radius && n <= 127) {
+            order = 127;
+            primitive = 0x89;
+        } else if (n > 1023) {
             order = 2047;
             primitive = 0x805;
         } else if (n > 511) {
@@ -158,3 +168,28 @@ extern "C" const unsigned char *cll_generator(int n) {
 extern "C" int cll_radius(int n) {
     return n >= 80 && n <= 2047 ? family(n).t : -1;
 }
+
+// Short frames choose the field and designed distance explicitly. The public
+// legacy 80..2047-bit family above retains its exact generator polynomials.
+namespace mark::fn {
+const BCH &short_code(int field, int radius) {
+    if ((field != 31 && field != 63 && field != 127 && field != 255) || radius < 1 || radius > 16 ||
+        2 * radius >= field)
+        throw std::invalid_argument("invalid short BCH family");
+    static thread_local std::map<int, BCH> cache;
+    return cache.try_emplace(32 * field + radius, field, radius).first->second;
+}
+int redundancy(int field, int t) {
+    return short_code(field, t).parity();
+}
+int bch(Bits &bits, int field, int t, bool encode) {
+    const auto &code = short_code(field, t);
+    if (bits.size() <= size_t(code.parity()) || bits.size() > size_t(field))
+        throw std::invalid_argument("invalid BCH shortening");
+    if (encode) {
+        code.encode(bits.data(), bits.size());
+        return 0;
+    }
+    return code.decode(bits.data(), bits.size());
+}
+} // namespace mark::fn

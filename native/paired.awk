@@ -14,11 +14,12 @@ FNR==1 {
 {
     v=NR==FNR?1:2
     ok=($8!="insufficient")
-    if (!$1 || NF!=(ok?18:8) || (ok && $8!~/^(bch|rs|voyager)$/) || seen[v,$1]++) {bad=1;next}
+    if (!$1 || NF!=(ok?18:8) || (ok && $8!~/^(bch|rs|voyager|compact)$/) || seen[v,$1]++) {bad=1;next}
     n[v]++; sites[v]+=$3; written[v]+=ok
     maxbytes=$4
     if ($5>maxbytes) maxbytes=$5
     if ($6>maxbytes) maxbytes=$6
+    if ($8=="compact" && maxbytes<4) maxbytes=4
     for (k=4;k<=32;k*=2) capacity[v,k]+=(maxbytes>=k)
     if (v==1) {
         files[$1]=$2; base[$1]=ok

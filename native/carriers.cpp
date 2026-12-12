@@ -190,6 +190,8 @@ Tree parse_tree(View text, View ext) {
     return tree;
 }
 vector<Site> scan(View text, View ext, View style) {
+    if (style == "orbit")
+        return flow_sites(text, ext, Profile::Orbit);
     if (style == "semantic")
         return flow_sites(text, ext, Profile::SemanticOnly);
     if (style == "flow")
@@ -218,6 +220,8 @@ Words read_bits(const Cover &files) {
 void rewrite(Cover &files, const Words &target, View style) {
     auto old = read_bits(files);
     auto apply_edits = [style](const File &file, const Bytes &bits) {
+        if (style == "orbit")
+            return flow_edit(file, bits, Profile::Orbit);
         if (style == "flow" || style == "semantic")
             return flow_edit(file, bits, style == "flow" ? Profile::Mixed : Profile::SemanticOnly);
         return plain_edit(file, bits);
@@ -254,8 +258,12 @@ bool supported(const fs::path &path) {
     return in(path.extension().string(), {".py", ".js", ".c", ".cpp"});
 }
 Cover load(const fs::path &root, View style) {
+    if (fs::is_regular_file(root) && !fs::is_symlink(root) && supported(root)) {
+        auto ext = root.extension().string(), source = read_file(root);
+        return {{"unit" + ext, source, scan(source, ext, style)}};
+    }
     if (!fs::is_directory(root) || fs::is_symlink(root))
-        throw std::invalid_argument("input must be a source directory");
+        throw std::invalid_argument("input must be a supported file or source directory");
     Cover files;
     for (auto &e : fs::recursive_directory_iterator(root)) {
         if (e.is_symlink() || (!e.is_directory() && !e.is_regular_file()))

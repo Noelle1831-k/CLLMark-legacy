@@ -1,4 +1,5 @@
 #include "flow.hpp"
+#include "function.hpp"
 #include <bitset>
 #include <map>
 #include <numeric>
@@ -67,7 +68,7 @@ struct Layout {
         // to avoid losing old points to different cross-file collisions. Only
         // addressing is shared; masks, interleavers and MACs remain separated.
         string address_key(key);
-        if (opt.style == "flow") {
+        if (opt.style == "flow" || opt.style == "orbit") {
             Options base = opt;
             base.style = "stable";
             address_key = derive(base, voyager ? "voyager" : "rs");
@@ -76,7 +77,8 @@ struct Layout {
         for (auto &f : cover) {
             auto name = "file/" + std::to_string(width) + "/" + f.name;
             auto &mask = keys.emplace_back(mac(key, name));
-            auto &seed = addresses.emplace_back(opt.style == "flow" ? mac(address_key, name) : mask);
+            auto &seed = addresses.emplace_back(
+                (opt.style == "flow" || opt.style == "orbit") ? mac(address_key, name) : mask);
             auto &x = xs.emplace_back();
             size_t length = f.sites.size();
             for (size_t i = 0; i + (voyager ? 16 : 8) <= length && x.size() < 256; i += width) {
@@ -771,6 +773,46 @@ Report binary(const Cover &cover, View key, View payload, int n) {
 }
 } // namespace
 namespace {
+// Unit mode: one 32-bit application message and one 64-bit tag for the
+// entire cover. No per-function or per-file headers. The compact code is
+// a last resort; prefer the existing long-frame channels when available.
+bool compact_allowed(const Options &opt) {
+    return opt.style == "orbit" && opt.mode == "auto" && opt.stripes == 1;
+}
+fn::Protocol compact_protocol(const Options &opt) {
+    return {opt.key, "complete-unit/" + opt.context, 32, 64};
+}
+File flatten(const Cover &cover) {
+    File out;
+    for (const auto &f : cover)
+        out.sites.insert(out.sites.end(), f.sites.begin(), f.sites.end());
+    return out;
+}
+Report compact_plan(const Cover &cover, const Options &opt, View payload) {
+    uint32_t id = 0;
+    for (Byte b : payload)
+        id = (id << 8) | b;
+    auto [frame, bits] = fn::encode(flatten(cover), compact_protocol(opt), id);
+    Report result{"compact", 1, frame.layout.n, frame.layout.parity, 0, {}};
+    auto it = bits.begin();
+    for (const auto &f : cover) {
+        auto next = it + f.sites.size();
+        result.target.emplace_back(it, next);
+        it = next;
+    }
+    return result;
+}
+Result compact_read(const Cover &cover, const Options &opt, bool soft = false) {
+    auto f = flatten(cover);
+    auto protocol = compact_protocol(opt);
+    auto hit = soft ? fn::repair(f, protocol) : fn::read(f, protocol);
+    if (!hit)
+        return {};
+    string payload(4, '\0');
+    for (int i = 0; i < 4; ++i)
+        payload[i] = char(hit->message >> (24 - 8 * i));
+    return payload;
+}
 Capacity capacity_one(const Cover &cover, const Options &opt) {
     Capacity cap{Layout(cover, opt, derive(opt, "voyager"), 16, true).capacity(), 0,
                  bch_capacity(bch_length(cover))};
@@ -794,6 +836,9 @@ Result extract_one(const Cover &cover, const Options &opt) {
             if (auto result = receive_sparse(bits, key, Layout(cover, opt, key, w, false, opt.packets), w))
                 return result;
     }
+    if (compact_allowed(opt))
+        if (auto result = compact_read(cover, opt))
+            return result;
     if (opt.repair_sync && (opt.mode == "auto" || opt.mode == "bch"))
         if (auto result = resynchronize(bits, derive(opt, "bch")))
             return result;
@@ -813,9 +858,15 @@ Report plan_one(const Cover &cover, const Options &opt, View payload) {
         plan = flight(cover, key, payload, layout);
     else if ((mode == "auto" || mode == "bch") && bch_capacity(n) >= int(payload.size()))
         plan = binary(cover, derive(opt, "bch"), payload, n);
-    else if (mode == "auto" || mode == "rs")
-        plan = sparse(cover, opt, derive(opt, "rs"), payload, opt.packets);
-    else
+    else if (mode == "auto" || mode == "rs") {
+        try {
+            plan = sparse(cover, opt, derive(opt, "rs"), payload, opt.packets);
+        } catch (const NoSpace &) {
+            if (payload.size() != 4 || !compact_allowed(opt))
+                throw;
+            plan = compact_plan(cover, opt, payload);
+        }
+    } else
         throw NoSpace("insufficient carriers for this mode");
     return plan;
 }
@@ -833,7 +884,7 @@ void validate(const Options &opt) {
     if (opt.parity_stripes < 1 || opt.parity_stripes > std::max(1, opt.stripes - 1))
         throw std::invalid_argument("invalid parity stripe count");
     if (opt.style != "syntax" && opt.style != "subtle" && opt.style != "dense" && opt.style != "stable" &&
-        opt.style != "flow" && opt.style != "semantic")
+        opt.style != "flow" && opt.style != "semantic" && opt.style != "orbit")
         throw std::invalid_argument("unknown style");
 }
 Options subkey(const Options &opt, int i) {
@@ -933,6 +984,12 @@ static Result extract_channel(const Cover &cover, const Options &opt) {
     if (stamp(opt, msg) != id)
         return {};
     return msg;
+}
+Result recover_compact(const Cover &cover, const Options &opt) {
+    validate(opt);
+    if (!compact_allowed(opt))
+        throw std::invalid_argument("compact recovery requires orbit, auto and one stripe");
+    return compact_read(cover, opt, true);
 }
 Result extract(const Cover &cover, const Options &opt) {
     auto hit = extract_channel(cover, opt);

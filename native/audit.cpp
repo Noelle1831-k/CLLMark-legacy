@@ -9,6 +9,8 @@ string measure(fs::path root, const Task &task, Options opt, int bytes, fs::path
         for (auto &path : task.paths) {
             auto &f = c.emplace_back(File{path.generic_string(), read_file(root / path), {}});
             f.sites = scan(f.text, path.extension().string(), opt.style);
+            if (task.paths.size() == 1 && opt.style == "orbit")
+                f.name = "unit" + path.extension().string();
         }
     std::seed_seq seq(task.id.begin(), task.id.end());
     std::mt19937 random(seq);
@@ -31,12 +33,26 @@ string measure(fs::path root, const Task &task, Options opt, int bytes, fs::path
             write_file(stage / task.id / "src" / f.name, f.text);
     if (!stage.empty() && task.paths.size() == 1) {
         auto rel = task.paths[0];
-        auto path = rel.parent_path().filename() / rel.begin()->string();
-        path += rel.extension();
-        for (auto variant : {"before", "after"})
-            fs::create_directories((stage / variant / path).parent_path());
-        fs::copy_file(root / rel, stage / "before" / path);
-        write_file(stage / "after" / path, c.front().text);
+        if (opt.style == "orbit") {
+            fs::create_directories((stage / rel).parent_path());
+            write_file(stage / rel, c.front().text);
+        } else {
+            auto path = rel.parent_path().filename() / rel.begin()->string();
+            path += rel.extension();
+            for (auto variant : {"before", "after"})
+                fs::create_directories((stage / variant / path).parent_path());
+            fs::copy_file(root / rel, stage / "before" / path);
+            write_file(stage / "after" / path, c.front().text);
+        }
+    }
+    if (opt.style == "orbit") {
+        if (!stage.empty())
+            c = load(task.paths.empty() ? stage / task.id / "src" : stage / task.paths[0], opt.style);
+        else
+            for (auto &f : c)
+                f.sites = scan(f.text, fs::path(f.name).extension().string(), opt.style);
+        if (extract(c, opt) != payload)
+            throw std::runtime_error("fresh unit readback failed");
     }
     Options wrong = opt;
     wrong.key[0] ^= 1;
@@ -85,6 +101,8 @@ int main(int argc, char **argv) try {
     Options opt{"CLLMark/public-audit-key/v1", argv[4], argv[3], "audit"};
     if (group < 0 || bytes < 1 || bytes > 243 || (argc == 7 && group > 1))
         throw std::invalid_argument("invalid size/stage");
+    if (opt.style == "orbit" && group > 1)
+        throw std::invalid_argument("one file or one project per frame");
     auto tasks = inventory(root, group);
     fs::path stage;
     if (argc == 7) {

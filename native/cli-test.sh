@@ -160,3 +160,31 @@ refuse 1 extract reflow-out --key wrong --style flow --mode rs --repair-sync
 
 ln -s ../key in/link;refuse 2 capacity in --key key
 printf 'CLI tests passed\n'
+
+# Unit protocol: exactly one 4-byte message, even when each file/function
+# is far below capacity. No per-part headers and no cross-sample bundling.
+mkdir project
+for name in left right; do
+    {
+        echo "int $name(int alpha){"
+        for i in {1..51}; do echo 'alpha = 7;'; done
+        echo 'return 7;}'
+    } > "project/$name.c"
+done
+cat project/*.c > submission.c
+printf '\000\377\003\004' > complete
+refuse 3 embed project/left.c --style orbit --key key --payload complete --out small.c
+"$bin" embed project --style orbit --key key --payload complete --out marked-project | grep -q 'mode=compact'
+"$bin" extract marked-project --style orbit --key key | cmp - complete
+refuse 1 extract marked-project/left.c --style orbit --key key
+refuse 1 extract marked-project/right.c --style orbit --key key
+"$bin" embed submission.c --style orbit --key key --payload complete --out standalone.c | grep -q 'mode=compact'
+mv standalone.c renamed.c
+"$bin" extract renamed.c --style orbit --key key | cmp - complete
+refuse 1 extract renamed.c --style orbit --key wrong --recover-compact
+refuse 2 extract renamed.c --style flow --key key --recover-compact
+refuse 2 embed submission.c --style orbit --key key --payload complete --out renamed.c
+refuse 2 embed submission.c --style orbit --key key --payload complete --out changed.cpp
+refuse 3 embed submission.c --style orbit --key key --payload complete --out limit.c --max-lines 0
+refuse 2 embed submission.c --style orbit --key key --payload complete --out rejected.c --check /bin/false
+[[ ! -e rejected.c && ! -e limit.c ]]

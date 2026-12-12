@@ -34,7 +34,7 @@ void protect_stripes(vector<string> &rows, int k);
 bool recover_stripes(vector<string> &rows, int k);
 
 struct Site {
-    enum Kind { Group, Quote, Gap, Rename, Mirror, Update, Schedule, Commute } kind;
+    enum Kind { Group, Quote, Gap, Rename, Mirror, Update, Schedule, Commute, TreeSwap } kind;
     uint32_t begin, end;
     Byte bit, cost;
 };
@@ -76,5 +76,6 @@ struct NoSpace : std::runtime_error {
 };
 Capacity capacity(const Cover &cover, const Options &opt);
 std::optional<string> extract(const Cover &cover, const Options &opt);
+std::optional<string> recover_compact(const Cover &cover, const Options &opt);
 Report embed(Cover &cover, const Options &opt, View payload);
 } // namespace mark

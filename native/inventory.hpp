@@ -40,7 +40,7 @@ vector<Task> inventory(fs::path root, int group) {
     std::sort(tasks.begin(), tasks.end(), [](auto &a, auto &b) { return a.id < b.id; });
     return tasks;
 }
-size_t size_of(const Cover &c) {
+[[maybe_unused]] size_t size_of(const Cover &c) {
     size_t n = 0;
     for (auto &f : c)
         n += f.sites.size();

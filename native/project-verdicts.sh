@@ -18,7 +18,7 @@ paste "$d/before" "$d/after" | awk -F'\t' '
     {
         all++;seen[$1]=1;delta+=($3!=$6)
         if (status[$1]=="insufficient")next
-        if(status[$1]!~/^(voyager|bch|rs)$/) {bad++;exit 2}
+        if(status[$1]!~/^(voyager|bch|rs|compact)$/) {bad++;exit 2}
         n++;units[$1]=1;ac+=($3=="AC");marked+=($6=="AC")
         if($3!="AC")b[$1]=1
         if($6!="AC")a[$1]=1

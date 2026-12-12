@@ -3,7 +3,7 @@ BEGIN {FS="\t"}
 NR==1 {if($1!="id"||$18!="normalized")exit 2;next}
 {units++;clean+=$7}
 $8=="insufficient" {next}
-NF!=18 || $8!~/^(bch|rs|voyager)$/ {errors++;next}
+NF!=18 || $8!~/^(bch|rs|voyager|compact)$/ {errors++;next}
 {marked++;wrong+=$13;sites+=$3;edits+=$9;deleted+=$14;burst+=$15;f5+=$16;f10+=$17;norm+=$18}
 END {
     print "units",units,"marked",marked,"errors",errors+0,"clean_hit",clean+0,"wrong_hit",wrong+0
