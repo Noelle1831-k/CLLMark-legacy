@@ -147,7 +147,7 @@ refuse 3 "${semantic_embed[@]}" --out semantic-short --max-lines "$((actual-1))"
 refuse 2 "${semantic_embed[@]}" --out semantic-rejected --check /bin/false
 [[ ! -e semantic-short && ! -e semantic-rejected ]]
 
-# Explicit RS repair is allowed for flow only. Reformat every marked return.
+# Flow and Orbit support explicit RS repair. Reformat every marked return.
 mkdir reflow-src
 for i in {1..480}; do echo "function f$i(x){return call(x);}"; done > reflow-src/sample.js
 "$bin" embed reflow-src "${flow_args[@]}" --mode rs --payload msg --out reflow-out
@@ -159,7 +159,6 @@ refuse 1 extract reflow-out "${flow_args[@]}" --mode rs
 refuse 1 extract reflow-out --key wrong --style flow --mode rs --repair-sync
 
 ln -s ../key in/link;refuse 2 capacity in --key key
-printf 'CLI tests passed\n'
 
 # Unit protocol: exactly one 4-byte message, even when each file/function
 # is far below capacity. No per-part headers and no cross-sample bundling.
@@ -188,3 +187,4 @@ refuse 2 embed submission.c --style orbit --key key --payload complete --out cha
 refuse 3 embed submission.c --style orbit --key key --payload complete --out limit.c --max-lines 0
 refuse 2 embed submission.c --style orbit --key key --payload complete --out rejected.c --check /bin/false
 [[ ! -e rejected.c && ! -e limit.c ]]
+echo "CLI tests passed"

@@ -99,6 +99,28 @@ File synthetic(int sites) {
     check(int(f.sites.size()) == sites, "synthetic sites");
     return f;
 }
+void reflow() {
+    string source = "int f(int i){\n";
+    for (int i = 0; i < 220; ++i)
+        source += "i = 7;\n";
+    source += "return i;\n}";
+    Options opt{string(32, 'x'), "orbit", "rs", "unit"};
+    Cover c{fn::observe(source, ".c")};
+    embed(c, opt, "test");
+    auto text = c[0].text;
+    size_t count = 0;
+    for (size_t at = 0; (at = text.find("(7)", at)) != string::npos; at += 5) {
+        text.replace(at, 3, "(\n 7)");
+        ++count;
+    }
+    Cover received{fn::observe(text, ".c")};
+    check(count > 0 && !extract(received, opt), "expected synchronization loss");
+    opt.repair_sync = true;
+    check(extract(received, opt) == "test", "orbit reflow");
+    for (auto &site : received[0].sites)
+        site.bit ^= 1;
+    check(!extract(received, opt), "must not restore simulated noise from the source");
+}
 void frames() {
     fn::Protocol p{"unit-test-watermark-key", "fn", 0, 64};
     constexpr uint32_t id = 0x09abcdef;
@@ -153,6 +175,7 @@ int main() try {
     codes();
     transforms();
     frames();
+    reflow();
     std::cout << "function isolation, orbit, BCH and blind recovery tests passed\n";
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

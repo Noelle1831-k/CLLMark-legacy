@@ -73,12 +73,12 @@ void publish(const fs::path &root, const fs::path &out, const Cover &files, cons
 }
 constexpr View help = R"(CLLMark Native 3.0 - blind authenticated source watermarks
   cllmark capacity SRC --key FILE [options]
-  cllmark embed SRC --key FILE --payload FILE --out NEW_DIR [options]
+  cllmark embed SRC --key FILE --payload FILE --out NEW_PATH [options]
   cllmark extract SRC --key FILE [options] > recovered.bin
   --mode auto|voyager|bch|rs   --style syntax|stable|flow|orbit|semantic|subtle|dense   --context ID
   --stripes 1..64    --parity-stripes P (default: 1 for N>1)
   --max-edits N --max-lines N (embed only)   --repair-file (extract only)
-  --repair-sync (extract only: BCH slips, Voyager alignment, Flow reflow)
+  --repair-sync (extract only: BCH slips, Voyager alignment, Flow and Orbit reflow)
   --recover-compact (extract only: orbit/auto; weaker list evidence if strict read fails)
   --packets N (per stripe, requires --mode rs; use the same value during extraction)
   --check EXECUTABLE (embed only, run trusted tests before publication)

@@ -875,8 +875,8 @@ Report plan_one(const Cover &cover, const Options &opt, View payload) {
 // serialized. The last P stripes protect the others column-wise.
 constexpr int header = 10;
 void validate(const Options &opt) {
-    if (opt.repair_sync && opt.mode == "rs" && opt.style != "flow")
-        throw std::invalid_argument("--repair-sync in rs mode requires --style flow");
+    if (opt.repair_sync && opt.mode == "rs" && opt.style != "flow" && opt.style != "orbit")
+        throw std::invalid_argument("--repair-sync in rs mode requires --style flow or orbit");
     if (opt.packets != SIZE_MAX && (opt.mode != "rs" || !opt.packets))
         throw std::invalid_argument("--packets requires --mode rs and a positive limit");
     if (opt.stripes < 1 || opt.stripes > 64)
@@ -993,8 +993,8 @@ Result recover_compact(const Cover &cover, const Options &opt) {
 }
 Result extract(const Cover &cover, const Options &opt) {
     auto hit = extract_channel(cover, opt);
-    if (!hit && opt.style == "flow" && opt.repair_sync)
-        if (auto reflow = reflow_observation(cover))
+    if (!hit && (opt.style == "flow" || opt.style == "orbit") && opt.repair_sync)
+        if (auto reflow = reflow_observation(cover, opt.style == "orbit"))
             return extract_channel(*reflow, opt);
     return hit;
 }

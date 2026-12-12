@@ -885,7 +885,8 @@ struct Form {
     vector<Site> sites;
     std::array<size_t, layers.size() + 1> boundaries{};
     string normal;
-    Form(View input, View ext, Profile profile) : rich(profile == Profile::Orbit), normal(input) {
+    Form(View input, View ext, Profile profile)
+        : rich(profile == Profile::Orbit || profile == Profile::OrbitReadPadded), normal(input) {
         Tree tree(nullptr, ts_tree_delete);
         for (size_t i = 0; i < layers.size(); i++) {
             if (!rich && layers[i] == Site::TreeSwap) {
@@ -911,7 +912,8 @@ struct Form {
         // padding. Changes to the syntax tail alone cannot shift its payload.
         if (profile == Profile::SemanticOnly)
             return;
-        auto base = plain_sites(normal, ext, "stable", profile == Profile::ReadPadded);
+        auto base = plain_sites(normal, ext, "stable",
+                                profile == Profile::ReadPadded || profile == Profile::OrbitReadPadded);
         sites.insert(sites.end(), base.begin(), base.end());
     }
     string synthesize(const File &f, View ext, const Bytes &target) {
@@ -940,7 +942,7 @@ vector<Site> flow_sites(View text, View ext, Profile profile) {
 // A single additional observation of the received code. Reject if the caller
 // supplied edited bits rather than the current parse: never silently undo
 // simulated channel corruption by rereading clean source text.
-std::optional<Cover> reflow_observation(const Cover &cover) {
+std::optional<Cover> reflow_observation(const Cover &cover, bool orbit) {
     Cover out;
     bool changed = false;
     for (auto &f : cover) {
@@ -949,12 +951,12 @@ std::optional<Cover> reflow_observation(const Cover &cover) {
             out.push_back({f.name, {}, f.sites});
             continue;
         }
-        auto padded = Form(f.text, ext, Profile::ReadPadded).sites;
+        auto padded = Form(f.text, ext, orbit ? Profile::OrbitReadPadded : Profile::ReadPadded).sites;
         if (padded.size() <= f.sites.size()) {
             out.push_back({f.name, {}, f.sites});
             continue;
         }
-        auto strict = flow_sites(f.text, ext);
+        auto strict = flow_sites(f.text, ext, orbit ? Profile::Orbit : Profile::Mixed);
         if (!std::equal(strict.begin(), strict.end(), f.sites.begin(), f.sites.end(),
                         [](const Site &a, const Site &b) { return a.kind == b.kind && a.bit == b.bit; }))
             return {};
