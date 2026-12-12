@@ -3,9 +3,10 @@
 #include <random>
 using namespace mark;
 int main(int argc, char **argv) try {
-    if (argc != 2)
-        throw std::invalid_argument("readback STAGED_PROJECTS < audit.tsv");
-    Options opt{"CLLMark/public-audit-key/v1", "syntax", "auto", "audit"};
+    if (argc < 2 || argc > 4 || (argc == 4 && View(argv[3]) != "--repair-sync"))
+        throw std::invalid_argument("readback STAGED_PROJECTS [STYLE [--repair-sync]] < audit.tsv");
+    Options opt{"CLLMark/public-audit-key/v1", argc >= 3 ? argv[2] : "syntax", "auto", "audit"};
+    opt.repair_sync = argc == 4;
     string row;
     std::getline(std::cin, row);
     size_t tested = 0, success = 0;

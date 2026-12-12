@@ -1,6 +1,6 @@
 # CLLMark — 旧版论文实现
 
-> **新增独立实现：[CLLMark Native 1.0](native/README.md)**。Linux C++20，盲提取、深空级联纠错、BCH 突发恢复、低改动模式与项目测试门禁。`make -C native -j4 test`。详见[覆盖率、攻击测试与失败项](native/RESULTS.md)。下文保留旧论文实现的说明，旧基线未替换。
+> **新增独立实现：[CLLMark Native 1.1](native/README.md)**。Linux C++20，盲提取、深空级联纠错、双失步修复、多重条带纠错、低改动模式与项目测试门禁。`make -C native -j4 test`。详见[覆盖率、攻击测试与失败项](native/RESULTS.md)。下文保留旧论文实现的说明，旧基线未替换。
 
 本仓库是 CLLMark 旧版方法的实现：通过可逆的语义保持变换（RSPT）对 Python、C、C++ 和 JavaScript 代码做后处理，嵌入并检测多比特水印，使用 BCH(7,4,1) 编码与纠错；并附带可复现的全量评估循环。
 

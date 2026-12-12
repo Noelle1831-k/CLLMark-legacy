@@ -1,5 +1,6 @@
 // CLLMark blind channel: GF(256) evaluation code, Gao rational reconstruction,
 // and a shortest-path solver for a weighted 8-bit matrix syndrome.
+#include "mark.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -136,3 +137,86 @@ extern "C" void cll_table(const Byte *columns, const Byte *cost, int n, Byte goa
         totals[bias] += dist[goal ^ bias];
     }
 }
+
+namespace mark {
+namespace {
+// Stack a column-normalized Cauchy matrix below I_k. Every square minor
+// of the parity matrix is nonsingular because the two index sets are
+// disjoint. Its first row is all ones (the v1.0 XOR format).
+Byte coefficient(int row, int j, int k) {
+    return row < k ? Byte(row == j) : gf.div(Byte(k ^ j), Byte(row ^ j));
+}
+void axpy(string &dst, Byte a, const string &src) {
+    if (a)
+        for (size_t i = 0; i < dst.size(); i++)
+            dst[i] ^= gf.mul(a, Byte(src[i]));
+}
+} // namespace
+void protect_stripes(vector<string> &rows, int k) {
+    if (k <= 0 || k >= int(rows.size()) || rows.size() > 64 || rows[0].empty())
+        throw std::invalid_argument("invalid data stripe count or width");
+    for (int j = 1; j < k; j++)
+        if (rows[j].size() != rows[0].size())
+            throw std::invalid_argument("inconsistent data stripe widths");
+    for (int i = k; i < int(rows.size()); i++) {
+        rows[i].assign(rows[0].size(), '\0');
+        for (int j = 0; j < k; j++)
+            axpy(rows[i], coefficient(i, j, k), rows[j]);
+    }
+}
+bool recover_stripes(vector<string> &rows, int k) {
+    if (k <= 0 || k >= int(rows.size()) || rows.size() > 64)
+        return false;
+    vector<int> lost, checks;
+    size_t width = 0;
+    for (int i = 0; i < int(rows.size()); i++) {
+        if (rows[i].empty()) {
+            if (i < k)
+                lost.push_back(i);
+            continue;
+        }
+        if (width && rows[i].size() != width)
+            return false;
+        width = rows[i].size();
+        if (i >= k)
+            checks.push_back(i);
+    }
+    if (checks.size() < lost.size())
+        return false;
+    // Eliminate only missing data rows. Reuse each row operation across
+    // the full payload width, not a separate matrix inverse per column.
+    const int m = int(lost.size());
+    vector<string> rhs(m);
+    Words a(m, Bytes(m));
+    for (int i = 0; i < m; i++) {
+        const int p = checks[i];
+        rhs[i] = rows[p];
+        for (int j = 0; j < k; j++)
+            if (!rows[j].empty())
+                axpy(rhs[i], coefficient(p, j, k), rows[j]);
+        for (int j = 0; j < m; j++)
+            a[i][j] = coefficient(p, lost[j], k);
+    }
+    for (int j = 0; j < m; j++) {
+        // Every leading principal minor of this submatrix is nonzero.
+        if (!a[j][j])
+            return false;
+        const Byte inv = gf.div(1, a[j][j]);
+        for (int q = j; q < m; q++)
+            a[j][q] = gf.mul(inv, a[j][q]);
+        for (char &v : rhs[j])
+            v = char(gf.mul(inv, Byte(v)));
+        for (int i = 0; i < m; i++) {
+            if (i == j)
+                continue;
+            const Byte scale = a[i][j];
+            for (int q = j; q < m; q++)
+                a[i][q] ^= gf.mul(scale, a[j][q]);
+            axpy(rhs[i], scale, rhs[j]);
+        }
+    }
+    for (int i = 0; i < m; i++)
+        rows[lost[i]] = std::move(rhs[i]);
+    return true;
+}
+} // namespace mark

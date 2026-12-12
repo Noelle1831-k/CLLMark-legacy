@@ -29,7 +29,10 @@ struct Scanner {
     vector<Site> sites;
     View text(Node n) const { return src.substr(start(n), finish(n) - start(n)); }
     void wrap(Node n, bool comparison, bool returning) {
-        if (ts_node_is_null(n) || ts_node_start_point(n).row != ts_node_end_point(n).row)
+        // Physical line breaks inserted by a formatter must not renumber later
+        // carriers. Keep the single-line guard for Python implicit continuation.
+        if (ts_node_is_null(n) ||
+            ((style != "stable" || ext == ".py") && ts_node_start_point(n).row != ts_node_end_point(n).row))
             return;
         bool wrapped = type(n) == "parenthesized_expression";
         Node bare = n;
@@ -75,7 +78,7 @@ struct Scanner {
             Node v = ts_node_named_child(n, 0);
             View prefix = src.substr(start(n), start(v) - start(n));
             if (prefix.size() > 6 && prefix.starts_with("return") &&
-                prefix.find_first_not_of(" \t", 6) == View::npos)
+                prefix.find_first_not_of(style == "stable" && c_like ? " \t\r\n" : " \t", 6) == View::npos)
                 wrap(v, false, true);
         } else if (ext == ".py" && in(k, {"if_statement", "elif_clause", "while_statement"})) {
             Node v = ts_node_child_by_field_name(n, "condition", 9);
@@ -151,7 +154,7 @@ string apply_edits(const File &file, const Bytes &target) {
 }
 } // namespace
 vector<Site> scan(View text, View ext, View style) {
-    if (!in(style, {"syntax", "dense", "subtle"}))
+    if (!in(style, {"syntax", "dense", "subtle", "stable"}))
         throw std::invalid_argument("unknown style");
     bool c_like = in(ext, {".c", ".cpp"});
     if (c_like)

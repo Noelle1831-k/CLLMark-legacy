@@ -64,10 +64,27 @@ struct BCH {
 
     int decode(unsigned char *bits, int n) const {
         Poly s(2 * t), loc(2 * t + 1), prev(2 * t + 1);
-        for (int i = 0; i < n; ++i)
-            if (bits[i])
-                for (int j = 1; j <= 2 * t; ++j)
-                    s[j - 1] ^= exp[(i * j) % order];
+        // The received polynomial is binary: S(2j) = S(j)^2. Accumulate
+        // only odd powers and walk the field by addition instead of doing
+        // modular divisions inside the loop for every alignment hypothesis.
+        for (int i = 0; i < n; ++i) {
+            if (!bits[i])
+                continue;
+            int step = 2 * i;
+            if (step >= order)
+                step -= order;
+            int power = i;
+            for (int j = 0; j < 2 * t; j += 2) {
+                s[j] ^= exp[power];
+                power += step;
+                if (power >= order)
+                    power -= order;
+            }
+        }
+        for (int j = 1; j <= t; j++)
+            s[2 * j - 1] = mul(s[j - 1], s[j - 1]);
+        if (std::all_of(s.begin(), s.end(), [](int v) { return !v; }))
+            return 0;
         // Berlekamp-Massey: shortest connection polynomial of the syndrome.
         int degree = 0, gap = 1, last = 1;
         loc[0] = prev[0] = 1;
@@ -137,4 +154,7 @@ extern "C" int cll_binary(unsigned char *bits, int n, int action) {
 }
 extern "C" const unsigned char *cll_generator(int n) {
     return n >= 80 && n <= 2047 ? family(n).generator.data() : nullptr;
+}
+extern "C" int cll_radius(int n) {
+    return n >= 80 && n <= 2047 ? family(n).t : -1;
 }

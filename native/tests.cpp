@@ -3,6 +3,7 @@
 #include <iostream>
 #include <numeric>
 #include <random>
+#include <set>
 
 namespace {
 using namespace mark;
@@ -114,7 +115,7 @@ void carrier_tests() {
         string source = View(ext) == ".py"   ? "def f(x, y):\n    v = 'ok'\n    return x + y\n"
                         : View(ext) == ".js" ? "function f(x, y){let v = 'ok'; return x+y;}\n"
                                              : "int f(int x, int y){int v = x+y; return v+1;}\n";
-        for (auto style : {"subtle", "syntax", "dense"}) {
+        for (auto style : {"subtle", "syntax", "dense", "stable"}) {
             Cover c{{string("demo") + ext, source, scan(source, ext, style)}};
             auto original = read_bits(c);
             require(!original[0].empty(), "no sites");
@@ -126,6 +127,12 @@ void carrier_tests() {
             rewrite(c, original, style);
             require(c.front().text == source, "byte restore");
         }
+    }
+    for (auto ext : {".c", ".cpp", ".js"}) {
+        const string decl = View(ext) == ".js" ? "function f()" : "int f()";
+        auto a = scan(decl + "{return (foo(3,4));}", ext, "stable");
+        auto b = scan(decl + " {\n  return (foo(3,\n              4));\n}", ext, "stable");
+        require(a.size() == 1 && b.size() == 1 && a[0].bit == b[0].bit, "line reflow synchronization");
     }
     require(scan("T f(){T x; return x;}", ".cpp", "syntax").empty(), "NRVO");
     require(scan("x = (", ".py", "syntax").empty(), "parse error");
@@ -198,6 +205,175 @@ void end_to_end() {
             f.sites[i].bit = 0;
     require(!extract(large, opt), "missing two stripes");
 }
+void sync_tests() {
+    Options opt{string(32, 'b'), "syntax", "bch", "sync"};
+    std::mt19937 gen(731);
+    // First one-byte frame, radius steps, field transitions and the capped prefix.
+    require(capacity(fixture(1, 135), opt).bch == 0, "short BCH frame");
+    for (int sites : {136, 200, 201, 255, 256, 511, 512, 1023, 1024, 2046, 2047, 2049, 2060}) {
+        int n = std::min(sites, 2047);
+        auto marked = fixture(1, sites);
+        string msg = sites == 136 ? string(1, 0) : string("\0x\xff", 3);
+        require(embed(marked, opt, msg).symbols == n, "BCH prefix length");
+        auto repair = opt;
+        repair.repair_sync = true;
+        require(extract(marked, repair) == msg, "clean sync readback");
+        // Apply the right edit first so both positions refer to the original prefix.
+        if (sites == 256 || sites == 511 || sites == 2060) {
+            for (bool left_insert : {false, true})
+                for (bool right_insert : {false, true}) {
+                    auto pair_check = [&](int left, int right) {
+                        auto damaged = marked;
+                        auto &v = damaged.front().sites;
+                        auto edit = [&](int pos, bool insert) {
+                            if (insert) {
+                                Site extra = v[pos];
+                                extra.bit ^= 1;
+                                v.insert(v.begin() + pos, extra);
+                            } else
+                                v.erase(v.begin() + pos);
+                        };
+                        edit(right, right_insert);
+                        edit(left, left_insert);
+                        require(extract(damaged, repair) == msg,
+                                string("double sync sites=") + std::to_string(sites) +
+                                    (left_insert ? " insert@" : " delete@") + std::to_string(left) +
+                                    (right_insert ? " insert@" : " delete@") + std::to_string(right));
+                    };
+                    pair_check(0, n - 1);
+                    pair_check(n / 4, 3 * n / 4);
+                    if (sites == 256) {
+                        pair_check(0, n / 2);
+                        pair_check(n / 2, n - 1);
+                    }
+                }
+        }
+        auto check = [&](int len, bool insert, int gap) {
+            auto damaged = marked;
+            auto &v = damaged.front().sites;
+            // Flip distinct surviving encoded sites, never the inserted run or unused tail.
+            vector<int> idx;
+            for (int i = 0; i < n; i++)
+                if (insert || i < gap || i >= gap + len)
+                    idx.push_back(i);
+            std::shuffle(idx.begin(), idx.end(), gen);
+            const int t = (n + 19) / 20;
+            for (int i = 0; i < t - t / 3; i++)
+                v[idx[i]].bit ^= 1;
+            if (insert) {
+                vector<Site> run(len, v.front());
+                for (auto &site : run)
+                    site.bit = gen() & 1;
+                v.insert(v.begin() + gap, run.begin(), run.end());
+            } else
+                v.erase(v.begin() + gap, v.begin() + gap + len);
+            if (sites == 256 && len == 4 && gap == 0) {
+                require(!extract(damaged, opt), "sync must be opt-in");
+                auto wrong = repair;
+                wrong.key[0] ^= 1;
+                require(!extract(damaged, wrong), "sync wrong key");
+                auto blind = repair;
+                blind.mode = "auto";
+                require(extract(damaged, blind) == msg, "auto sync");
+            }
+            require(extract(damaged, repair) == msg,
+                    string(insert ? "insert" : "delete") + " sites=" + std::to_string(sites) +
+                        " len=" + std::to_string(len) + " gap=" + std::to_string(gap));
+        };
+        for (bool insert : {false, true})
+            for (int len = 1; len <= 4; len++) {
+                int last = insert ? n : n - len;
+                if (sites == 136) {
+                    for (int gap = 0; gap <= last; gap++)
+                        check(len, insert, gap);
+                } else if (sites == 256) {
+                    for (int gap : {0, 1, last / 2, last - 1, last})
+                        check(len, insert, gap);
+                } else
+                    check(len, insert, 1 + int(gen() % (last - 1)));
+            }
+    }
+}
+
+void voyager_sync_tests() {
+    Options opt{string(32, 'v'), "syntax", "voyager", "single-site"};
+    const string msg("\0v\xff\0", 4);
+    auto repair = opt;
+    repair.repair_sync = true;
+    // Deleting from 288/304 loses a complete packet; inserting into 303 gains one.
+    for (int n : {288, 303, 304}) {
+        auto marked = fixture(1, n);
+        const string label = "Voyager sync n=" + std::to_string(n);
+        require(embed(marked, opt, msg).mode == "voyager", label + " embed");
+        require(extract(marked, repair) == msg, label + " clean");
+        for (int pos : std::set<int>{0, 15, 16, 17, 143, 144, 145, n / 2, 287, 288, n - 1, n}) {
+            for (int bit : {-1, 0, 1}) {
+                if (bit < 0 && pos == n)
+                    continue;
+                auto damaged = marked;
+                auto &v = damaged.front().sites;
+                if (bit < 0)
+                    v.erase(v.begin() + pos);
+                else {
+                    Site extra = v.front();
+                    extra.bit = Byte(bit);
+                    v.insert(v.begin() + pos, extra);
+                }
+                require(extract(damaged, repair) == msg,
+                        label + (bit < 0 ? " delete" : " insert=" + std::to_string(bit)) +
+                            " pos=" + std::to_string(pos));
+            }
+        }
+    }
+}
+
+void parity_tests() {
+    Options opt{string(32, 'p'), "syntax", "bch", "parity"};
+    require(opt.parity_stripes == 1, "default parity");
+    auto base = fixture(3, 6 * 160);
+    const int width = capacity(fixture(3, 160), opt).bch - 10; // bundle stamp and length
+    require(width > 1, "stripe payload room");
+    opt.stripes = 6;
+    for (int p : {2, 3}) {
+        opt.parity_stripes = p;
+        int cap = capacity(base, opt).bch;
+        require(cap == (6 - p) * width, "capacity counts data stripes only");
+        string msg(cap, 0);
+        for (int i = 1; i < cap; i++)
+            msg[i] = char(i * 73);
+        msg[1] = char(255);
+        msg.back() = 0;
+        auto marked = base;
+        bool refused = false;
+        try {
+            embed(marked, opt, msg + "!");
+        } catch (const NoSpace &) {
+            refused = true;
+        }
+        require(refused && read_bits(marked) == read_bits(base), "stripe capacity + 1");
+        embed(marked, opt, msg);
+        require(extract(marked, opt) == msg, "exact stripe capacity");
+        auto wrong = opt;
+        wrong.key[0] ^= 1;
+        require(!extract(marked, wrong), "stripe wrong key");
+        msg.erase(msg.begin() + 2); // force padding while retaining the trailing NUL
+        marked = base;
+        embed(marked, opt, msg);
+        for (unsigned mask = 0; mask < 64; mask++) {
+            auto damaged = marked;
+            for (auto &file : damaged) {
+                auto &v = file.sites;
+                for (size_t i = 0; i < 6; i++)
+                    if (mask & (1u << i))
+                        for (size_t j = v.size() * i / 6; j < v.size() * (i + 1) / 6; j++)
+                            v[j].bit = 0;
+            }
+            auto got = extract(damaged, opt);
+            require(std::popcount(mask) <= p ? got == msg : !got,
+                    "stripe parity=" + std::to_string(p) + " loss mask=" + std::to_string(mask));
+        }
+    }
+}
 } // namespace
 int main() try {
     trellis_tests();
@@ -205,6 +381,9 @@ int main() try {
     bch_tests();
     carrier_tests();
     end_to_end();
+    sync_tests();
+    voyager_sync_tests();
+    parity_tests();
     std::cout << checks << " checks passed\n";
 } catch (const std::exception &e) {
     std::cerr << "test failure: " << e.what() << '\n';

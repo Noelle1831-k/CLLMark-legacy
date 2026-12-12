@@ -18,7 +18,7 @@ build/%.o: %.cpp mark.hpp build/deps
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 build/cllmark: build/main.o $(CORE)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
-build/audit.o: CXXFLAGS += -fopenmp
+build/audit.o build/sync-audit.o: CXXFLAGS += -fopenmp
 build/audit: build/audit.o $(CORE)
 	$(CXX) $(LDFLAGS) -fopenmp $^ $(LDLIBS) -o $@
 build/tests: build/tests.o $(CORE)
@@ -28,3 +28,5 @@ test: build/tests build/cllmark
 	bash cli-test.sh
 build/readback: build/readback.o $(CORE)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
+build/sync-audit: build/sync-audit.o $(CORE)
+	$(CXX) $(LDFLAGS) -fopenmp $^ $(LDLIBS) -o $@

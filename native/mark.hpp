@@ -23,11 +23,15 @@ void cll_eval(const Byte *, int, Byte *);
 int cll_candidates(const Byte *, const Byte *, int, int, Byte *);
 void cll_table(const Byte *, const Byte *, int, Byte, uint64_t *, uint64_t *);
 int cll_binary(Byte *, int, int);
+int cll_radius(int);
 const Byte *cll_generator(int);
 }
 // Tail-biting rate-1/2 encoder and maximum likelihood hard-decision decoder.
 Bytes convolution(const Bytes &data);
 Bytes viterbi(const Bytes &observations);
+// Systematic outer code. For recovery, an empty row denotes a known erasure.
+void protect_stripes(vector<string> &rows, int k);
+bool recover_stripes(vector<string> &rows, int k);
 
 struct Site {
     enum Kind { Group, Quote, Gap } kind;
@@ -53,6 +57,8 @@ struct Options {
     bool repair = false;
     int stripes = 1;
     size_t packets = SIZE_MAX;
+    bool repair_sync = false;
+    int parity_stripes = 1;
 };
 struct Report {
     string mode;

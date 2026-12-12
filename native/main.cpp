@@ -59,12 +59,14 @@ void publish(const fs::path &root, const fs::path &out, const Cover &files, cons
     if (renameat2(AT_FDCWD, ready.c_str(), AT_FDCWD, dest.c_str(), RENAME_NOREPLACE))
         throw std::system_error(errno, std::generic_category(), "publish output");
 }
-constexpr View help = R"(CLLMark Native 1.0 - blind authenticated source watermarks
+constexpr View help = R"(CLLMark Native 1.1 - blind authenticated source watermarks
   cllmark capacity SRC --key FILE [options]
   cllmark embed SRC --key FILE --payload FILE --out NEW_DIR [options]
   cllmark extract SRC --key FILE [options] > recovered.bin
-  --mode auto|voyager|bch|rs   --style syntax|subtle|dense   --context ID
-  --stripes 1..64    --max-edits N (embed only)   --repair-file (extract only)
+  --mode auto|voyager|bch|rs   --style syntax|stable|subtle|dense   --context ID
+  --stripes 1..64    --parity-stripes P (default: 1 for N>1)
+  --max-edits N (embed only)   --repair-file (extract only)
+  --repair-sync (extract only, BCH: search one run of 1..4 sites or two single slips)
   --packets N (per stripe, requires --mode rs; use the same value during extraction)
   --check EXECUTABLE (embed only, run trusted tests before publication)
 Use a separate binary watermark key; keep key and payload outside SRC.
@@ -88,6 +90,10 @@ int main(int argc, char **argv) try {
     Options opt;
     for (int i = 3; i < argc; i++) {
         View flag = argv[i];
+        if (flag == "--repair-sync" && action == "extract") {
+            opt.repair_sync = true;
+            continue;
+        }
         if (flag == "--repair-file" && action == "extract") {
             opt.repair = true;
             continue;
@@ -112,9 +118,10 @@ int main(int argc, char **argv) try {
             test = arg;
         } else if (flag == "--context")
             opt.context = arg;
-        else if (flag == "--stripes") {
+        else if (flag == "--stripes" || flag == "--parity-stripes") {
+            int &count = flag == "--stripes" ? opt.stripes : opt.parity_stripes;
             auto end = arg.data() + arg.size();
-            auto [p, ec] = std::from_chars(arg.data(), end, opt.stripes);
+            auto [p, ec] = std::from_chars(arg.data(), end, count);
             if (ec != std::errc{} || p != end)
                 throw std::invalid_argument("invalid stripe count");
         } else if (flag == "--payload" && action == "embed")
@@ -153,6 +160,8 @@ int main(int argc, char **argv) try {
         if (opt.stripes == 1)
             std::cout << " width=" << plan.width << " symbols=" << plan.symbols
                       << " parity=" << plan.parity;
+        else
+            std::cout << " parity_stripes=" << opt.parity_stripes;
         std::cout << "\n";
     } else if (action == "extract") {
         auto result = extract(c, opt);
