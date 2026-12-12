@@ -1,6 +1,6 @@
 # CLLMark — 旧版论文实现
 
-> **[Native 3.0：完整序列评测](native/UNITS.md)**。使用 `cllmark --style orbit`，输入一个文件时只从该文件提取；输入一个项目源码目录时联合该项目内所有支持的文件。提取结果按完整字节串核对，不把降载、前缀或跨独立样本的拼接算成功。函数级实验单列为压力测试。
+> **[Native 3.0：完整序列评测](native/UNITS.md)**。使用 `cllmark --style orbit`，单文件取 `generated`、`gen_flash`、`gen_v3`、`gen_v4`，项目取 `projects`、`projects_model_b`。输入一个文件时只从该文件提取；输入一个项目源码目录时联合该项目内所有支持的文件。提取结果按完整字节串核对，不把降载、前缀或跨独立样本的拼接算成功。函数级实验单列为压力测试。
 
 > **新增独立实现：[CLLMark Native 2.0](native/README.md)**。Linux C++20，新增 `--style flow` 和 `--style semantic`：基于局部绑定、类型与副作用约束和依赖图调度生成载体。支持盲提取、级联纠错、改动行数预算和测试门禁。`make -C native -j4 test`。详见[覆盖率、攻击测试与失败项](native/RESULTS.md)。下文保留旧论文实现的说明，旧基线未替换。
 

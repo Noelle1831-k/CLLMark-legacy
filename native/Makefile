@@ -26,11 +26,12 @@ build/audit: build/audit.o $(CORE)
 	$(CXX) $(LDFLAGS) -fopenmp $^ $(LDLIBS) -o $@
 build/tests: build/tests.o build/flow-tests.o $(CORE)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
-test: build/tests build/cllmark build/fn-tests build/fnmark
+test: build/tests build/cllmark build/fn-tests build/fnmark build/audit build/unit-replay
 	build/tests
 	bash cli-test.sh
 	build/fn-tests
 	bash fn-cli-test.sh
+	bash scope-test.sh
 build/readback: build/readback.o $(CORE)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 build/sync-audit: build/sync-audit.o $(CORE)

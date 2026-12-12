@@ -1,4 +1,4 @@
-// short-audit DATASET NEW_STAGE : aggregate only, no solution execution.
+// short-audit DATASET NEW_STAGE --legacy-files : aggregate only, no solution execution.
 #include "inventory.hpp"
 namespace {
 struct Counts {
@@ -44,11 +44,15 @@ void print(const string &bucket, const string &style, const Counts &n) {
 }
 } // namespace
 int main(int argc, char **argv) try {
-    if (argc != 3) return 2;
+    if (file_set(argc, argv) != FileSet::Legacy || argc != 3) {
+        std::cerr << "historical diagnostic: short-audit DATASET NEW_STAGE --legacy-files\n";
+        return 2;
+    }
     fs::path root = argv[1], stage = argv[2];
     std::map<std::pair<string, string>, vector<fs::path>> buckets;
     size_t count = 0;
-    for (const auto &t : inventory(root, 1)) {
+    // Historical 2.0 grouped diagnostic only; not the single-file benchmark.
+    for (const auto &t : inventory(root, 1, FileSet::Legacy)) {
         const auto &p = t.paths.at(0);
         if (fs::file_size(root / p) <= 2048) {
             buckets[{p.begin()->string(), p.extension().string().substr(1)}].push_back(p);

@@ -67,9 +67,10 @@ void measure(const Task &task, const fs::path &root, const fs::path &stage, bool
 }
 } // namespace
 int main(int argc, char **argv) try {
+    const auto files = file_set(argc, argv);
     if (argc != 4 || (View(argv[2]) != "0" && View(argv[2]) != "1"))
-        throw std::invalid_argument("unit-replay ROOT 0|1 STAGED < orbit.tsv");
-    const auto tasks = inventory(argv[1], std::stoi(argv[2]));
+        throw std::invalid_argument("unit-replay ROOT 0|1 STAGED [--legacy-files] < orbit.tsv");
+    const auto tasks = inventory(argv[1], std::stoi(argv[2]), files);
     vector<string> modes;
     string line;
     if (!std::getline(std::cin, line) || !line.starts_with("id\tfiles\t"))

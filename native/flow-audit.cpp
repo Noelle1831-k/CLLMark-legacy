@@ -161,13 +161,15 @@ int main(int argc, char **argv) try {
         std::cout << "synthetic roundtrip OK: " << r.s.flow << " sites\n";
         return 0;
     }
+    const auto files = file_set(argc, argv);
     if (argc != 3 || (View(argv[2]) != "0" && View(argv[2]) != "1")) {
-        std::cerr << "flow-audit ROOT 0|1 (projects|individual solutions)\n";
+        std::cerr << "flow-audit ROOT 0|1 [--legacy-files] (projects|individual solutions)\n";
         return 2;
     }
     int group = argv[2][0] - '0';
-    auto tasks = inventory(argv[1], group);
-    if (tasks.size() != (group ? 15311u : 4004u)) {
+    auto tasks = inventory(argv[1], group, files);
+    if (tasks.empty() || (!group && tasks.size() != 4004u) ||
+        (group && files == FileSet::Legacy && tasks.size() != 15311u)) {
         std::cerr << "unexpected inventory size: " << tasks.size() << '\n';
         return 2;
     }

@@ -175,12 +175,13 @@ Record measure(const fs::path &root, const fs::path &path, const fs::path &dir, 
 }
 } // namespace
 int main(int argc, char **argv) try {
+    const auto scope = file_set(argc, argv);
     if (argc != 4)
-        throw std::invalid_argument("fn-audit dataset|legacy ROOT NEW_DIR");
+        throw std::invalid_argument("fn-audit dataset|legacy ROOT NEW_DIR [--legacy-files]");
     fs::path root = fs::canonical(argv[2]), dir = fs::weakly_canonical(argv[3]);
     vector<fs::path> files;
     if (View(argv[1]) == "dataset") {
-        for (auto &t : inventory(root, 1))
+        for (auto &t : inventory(root, 1, scope))
             files.push_back(t.paths.at(0));
     } else if (View(argv[1]) == "legacy") {
         for (auto group : {"MBPP_G", "MBPP_H", "MBCPP_G", "MBCPP_H", "MBCP_G", "CodeNet_G", "CodeNet_H",

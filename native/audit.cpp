@@ -93,9 +93,10 @@ string measure(fs::path root, const Task &task, Options opt, int bytes, fs::path
 }
 } // namespace
 int main(int argc, char **argv) try {
+    const auto files = file_set(argc, argv);
     if (argc < 6 || argc > 7)
         throw std::invalid_argument(
-            "audit ROOT GROUP MODE STYLE BYTES [NEW_STAGE] (0=projects; >0=solution group size)");
+            "audit ROOT GROUP MODE STYLE BYTES [NEW_STAGE] [--legacy-files] (0=projects; 1=files)");
     fs::path root = argv[1];
     int group = std::stoi(argv[2]), bytes = std::stoi(argv[5]);
     Options opt{"CLLMark/public-audit-key/v1", argv[4], argv[3], "audit"};
@@ -103,14 +104,14 @@ int main(int argc, char **argv) try {
         throw std::invalid_argument("invalid size/stage");
     if (opt.style == "orbit" && group > 1)
         throw std::invalid_argument("one file or one project per frame");
-    auto tasks = inventory(root, group);
+    auto tasks = inventory(root, group, files);
     fs::path stage;
     if (argc == 7) {
         stage = argv[6];
         if (!fs::create_directory(stage))
             throw std::runtime_error("stage exists");
         if (!group)
-            for (auto cohort : {"projects", "projects_model_b"})
+            for (auto cohort : project_groups)
                 fs::copy(root / cohort, stage / cohort, fs::copy_options::recursive);
     }
     std::cout << "id\tfiles\tsites\tvoyager_bytes\trs_bytes\tbch_bytes\tclean_"

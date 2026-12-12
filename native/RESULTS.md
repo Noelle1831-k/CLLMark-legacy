@@ -1,5 +1,7 @@
 # Native 2.0 · Flow 实验记录 · 2026-12-13
 
+> 本文为历史清单。单文件命令须显式传 `--legacy-files`（`short-audit` 只允许显式复现旧分组实验）。现行四组生成解答和两组项目见 [主实验](UNITS.md)。
+
 **问题**：不缩短认证标签、不改变 4 字节净载荷，新的程序分析是否能使原来容量不足的样本真正写入并盲读？用 Native 1.1 `stable` 作配对参照。两版均用相同清单、公开实验密钥、`audit` 上下文、按任务生成的二进制消息和 `auto`。提取函数不接收答案；重写、重解析、逆变换和盲提取都要通过才算写入。数据提交与下文 1.0 相同，语料和历史基线只读。源码与构建文件摘要：`2059d07a8a3166ddb4dd507cc1bc26271e1cf20363527469e07bd61ba466d10c`（本文末 1.0 的计算口径）。
 
 ## 能写入多少？
@@ -83,16 +85,16 @@ make -j4 test build/audit build/readback build/flow-audit build/short-audit buil
 export OMP_NUM_THREADS=4
 for s in stable flow; do
   build/audit "$PROJECTS" 0 auto "$s" 4 "./project-$s" > "projects-$s.tsv"
-  build/audit "$SOLUTIONS" 1 auto "$s" 4 > "solutions-$s.tsv"
+  build/audit "$SOLUTIONS" 1 auto "$s" 4 --legacy-files > "solutions-$s.tsv"
 done
 for d in projects solutions; do awk -f paired.awk "$d-stable.tsv" "$d-flow.tsv"; done
 build/flow-audit "$PROJECTS" 0 > project-sites.tsv
-build/flow-audit "$SOLUTIONS" 1 > solution-sites.tsv
-build/short-audit "$SOLUTIONS" ./short-stage > short.tsv
+build/flow-audit "$SOLUTIONS" 1 --legacy-files > solution-sites.tsv
+build/short-audit "$SOLUTIONS" ./short-stage --legacy-files > short.tsv
 build/flow-attack ./project-flow < projects-flow.tsv
 build/audit "$PROJECTS" 0 auto semantic 4 ./project-semantic > projects-semantic.tsv
 build/flow-attack ./project-semantic semantic < projects-semantic.tsv
-build/audit "$SOLUTIONS" 1 auto semantic 4 > solutions-semantic.tsv
+build/audit "$SOLUTIONS" 1 auto semantic 4 --legacy-files > solutions-semantic.tsv
 cp -r project-flow flow-formatted
 find flow-formatted -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.js' \) -print0 | xargs -0 -r -n64 clang-format -i --style=LLVM
 build/readback ./flow-formatted flow --repair-sync < projects-flow.tsv > readback.tsv
@@ -218,8 +220,8 @@ Linux x86-64 / GCC 11.4；只使用 CPU。`dataset_project` 固定到 `4ba8cca37
 make -j4 test build/audit build/readback
 export OMP_NUM_THREADS=4
 build/audit "$PROJECTS" 0 auto syntax 4 ./marked-projects > project.tsv
-build/audit "$SOLUTIONS" 1 auto syntax 4 ./judge-input > single.tsv
-build/audit "$SOLUTIONS" 16 auto syntax 4 > grouped.tsv
+build/audit "$SOLUTIONS" 1 auto syntax 4 ./judge-input --legacy-files > single.tsv
+build/audit "$SOLUTIONS" 16 auto syntax 4 --legacy-files > grouped.tsv
 awk -f summarize.awk project.tsv
 build/readback ./marked-projects <project.tsv > recovered.tsv
 bash real.sh
